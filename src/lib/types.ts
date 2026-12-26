@@ -82,7 +82,7 @@ export interface AppGameState {
   players: AppPlayer[]
   deck: Card[]
   currentPlayerIndex: number
-  phase: GameState['phase']
+  phase: GameState['phase'] | 'waiting-for-players'
   dealerHand: Card[]
   dealerRevealed: boolean
   roundNumber: number
