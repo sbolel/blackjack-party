@@ -1,47 +1,21 @@
 # Architecture Notes
 
-This note describes the current public-release shape of Blackjack Party. It is intentionally short and reflects the repository as it exists now.
+## Game state
 
-## Runtime Shape
+The browser uses React and Vite. The table reducer in `src/lib/table.ts` applies the same gameplay transitions for local and online play. Each round starts with a fresh deck. An exhausted deck in a restored game voids the round and returns every placed wager. The separate shoe-based engine in `src/lib/engine.ts` has unit coverage and remains deferred.
 
-- The app is a browser-based React/Vite game.
-- The current playable flow is centered in `src/App.tsx`.
-- Spark KV supports online room state.
-- The UI presents a 3D-styled blackjack table experience.
-- Local hot-seat QA is covered by `npm run qa:local`.
-- The local QA harness stubs Spark runtime and KV requests, so hot-seat tests do not depend on live Spark authentication.
+Local tables and per-seat wager drafts live in tab session storage. Setup preferences and local history live in browser storage. A phase timer belongs to one room and round and is cancelled when that local table changes.
 
-## Game Logic
+## Online rooms
 
-The current release path keeps the playable `src/App.tsx` flow stable.
+The Node service owns the deck, roles, turns, chip balances, and room versions. Creating or joining issues a random credential for one seat. The browser keeps that credential in tab session storage and polls the same-origin API with one request in flight. The server accepts only commands permitted by the credential, version, and current phase. Snapshots omit the deck, unrevealed dealer card, room credentials, and other seats’ histories.
 
-A pure engine exists in `src/lib/engine.ts`, with related type and validation work in `src/lib/types.ts` and `src/lib/validator.ts`. That engine migration is deferred until it can be validated without disrupting the current app flow.
+Rooms run in one process with in-memory state. Two minutes without host activity closes the room. The server skips a due guest after one minute without activity, and a guest can resume with the same tab credential. Leaving explicitly frees a lobby seat or sits the guest out for the rest of an active game. A voluntary host departure closes the room immediately. Restarting the process closes all rooms.
 
-For now:
+`npm run dev` and `npm run preview` provide the room API through Vite middleware. `npm start` serves the built app and room API together. Shared hosting needs HTTPS with the original Host header and requests routed to the same room process.
 
-- avoid mixing broad engine migration work into unrelated gameplay fixes
-- keep source-of-truth behavior clear in reviews
-- document whether a change affects the current `src/App.tsx` path, the deferred engine path, or both
+## Validation
 
-## Online State
-
-Online room state uses Spark KV. Treat multiplayer behavior as browser-game room state, not as a hardened authoritative server model.
-
-Public docs and pull requests should avoid claiming conflict handling or synchronization guarantees beyond what the code and Playwright QA validate.
-
-## Playwright and Spark
-
-`tests/e2e/local-hot-seat.spec.ts` installs route stubs for the Spark runtime and KV endpoints used by the local setup flow. This keeps local hot-seat QA deterministic and avoids requiring live Spark authentication for browser tests.
-
-When adding online-room Playwright coverage, add explicit stub behavior for the required Spark request shapes. Do not reintroduce broad console, network, or `Failed to fetch` allowlists that could hide unrelated runtime failures.
-
-## Validation Commands
-
-Use the package scripts as the source of truth:
-
-```sh
-npm run validate
-npm run qa:local
-```
-
-`npm run validate` runs typecheck, lint, and build. `npm run qa:local` runs the local hot-seat Playwright smoke test.
+- `npm run validate` runs ESLint, deterministic rule and room tests, typechecking, and the production build.
+- `npm run qa:local` checks local setup, exact settlement, wagering, session timer cleanup, and a narrow layout.
+- `npm run qa` also checks real room creation, the host and guest flow, and guest refresh in two browser contexts.

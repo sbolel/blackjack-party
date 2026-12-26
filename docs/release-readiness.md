@@ -14,6 +14,7 @@ Use this checklist for the first public open-source release and near-term stabil
 
 - `npm run validate` passes on the release branch.
 - `npm run qa:local` passes on the release branch.
+- `npm run qa` passes the local and online browser flows on the release branch.
 - `.github/workflows/release-validation.yml` runs the release gate in CI with Node from `.nvmrc`, `npm ci`, dependency audit, `npm run validate`, and local hot-seat Playwright QA.
 - Documentation-only changes have their changed Markdown inspected.
 
@@ -21,7 +22,7 @@ Use this checklist for the first public open-source release and near-term stabil
 
 - Current playable flow in `src/App.tsx` remains stable.
 - Pure engine migration in `src/lib/engine.ts` is not required for the first public release unless validation proves the current path is untenable.
-- Multiplayer conflict handling is described conservatively until hardened.
+- Online room checks cover concurrent join, stale actions, redacted snapshots, host and guest departure, and refresh recovery.
 - No real-money gambling, wagering, payouts, or gambling-service integrations are added.
 
 ## Release Notes
@@ -29,13 +30,11 @@ Use this checklist for the first public open-source release and near-term stabil
 - List notable gameplay, docs, test, and dependency changes.
 - Call out known limitations directly.
 - Link to validation results when available.
-- Keep Spark runtime requirements visible.
-- Treat release as GitHub repository and Spark app readiness, not npm publishing, while `package.json` remains `private: true`.
-- Verify Spark hosted app publish and visibility settings before announcing a public app URL.
+- Keep the Node version, one-process room lifecycle, and HTTPS hosting requirements visible.
+- Verify the served client and room API share the same origin before announcing a public app URL.
 
 ## Deferred Work
 
 - Full pure-engine migration.
-- Stronger multiplayer conflict handling.
-- Broader Playwright coverage beyond the local hot-seat smoke test.
+- Durable rooms and multi-process coordination if required by a future deployment.
 - README visual polish, screenshots, and live-app presentation details.

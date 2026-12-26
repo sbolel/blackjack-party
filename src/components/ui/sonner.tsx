@@ -1,14 +1,10 @@
-import { useTheme } from "next-themes"
-import { CSSProperties } from "react"
-import { Toaster as Sonner, ToasterProps } from "sonner"
+import type { CSSProperties } from "react"
+import { Toaster as Sonner } from "sonner"
 
-const Toaster = ({ ...props }: ToasterProps) => {
-  const { theme = "system" } = useTheme()
-
+function Toaster() {
   return (
     <Sonner
-      theme={theme as ToasterProps["theme"]}
-      className="toaster group"
+      theme="dark"
       style={
         {
           "--normal-bg": "var(--popover)",
@@ -16,7 +12,6 @@ const Toaster = ({ ...props }: ToasterProps) => {
           "--normal-border": "var(--border)",
         } as CSSProperties
       }
-      {...props}
     />
   )
 }

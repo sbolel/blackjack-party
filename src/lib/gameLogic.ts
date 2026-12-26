@@ -1,4 +1,4 @@
-import { Card, Rank, Suit, Player, PhysicalCard, Shoe, TableRules, GameStateMetadata } from './types'
+import type { Card, Rank, Suit, Player, PhysicalCard, Shoe, TableRules, GameStateMetadata } from './types.ts'
 
 interface RNG {
   nextFloat(): number
@@ -198,26 +198,7 @@ export function getCardValue(rank: Rank): number {
 }
 
 export function calculateHandValue(hand: (Card | PhysicalCard)[]): number {
-  if (!Array.isArray(hand) || hand.length === 0) {
-    return 0
-  }
-
-  let value = 0
-  let aces = 0
-
-  for (const card of hand) {
-    if (!card || !card.rank) continue
-    const cardValue = getCardValue(card.rank)
-    value += cardValue
-    if (card.rank === 'A') aces++
-  }
-
-  while (value > 21 && aces > 0) {
-    value -= 10
-    aces--
-  }
-
-  return value
+  return calculateHandValues(hand).high
 }
 
 export function calculateHandValues(hand: (Card | PhysicalCard)[]): { low: number; high: number; hasAce: boolean } {
@@ -225,31 +206,21 @@ export function calculateHandValues(hand: (Card | PhysicalCard)[]): { low: numbe
     return { low: 0, high: 0, hasAce: false }
   }
 
-  let value = 0
-  let aces = 0
+  let low = 0
+  let hasAce = false
 
   for (const card of hand) {
     if (!card || !card.rank) continue
-    const cardValue = getCardValue(card.rank)
-    value += cardValue
-    if (card.rank === 'A') aces++
+    if (card.rank === 'A') {
+      low++
+      hasAce = true
+    } else {
+      low += getCardValue(card.rank)
+    }
   }
 
-  const hasAce = aces > 0
-  const high = value
-
-  let low = value
-  let acesRemaining = aces
-  while (low > 21 && acesRemaining > 0) {
-    low -= 10
-    acesRemaining--
-  }
-
-  if (!hasAce || low === high) {
-    return { low, high: low, hasAce: false }
-  }
-
-  return { low: low, high, hasAce }
+  const high = hasAce && low + 10 <= 21 ? low + 10 : low
+  return { low, high, hasAce }
 }
 
 export function isBlackjack(hand: (Card | PhysicalCard)[]): boolean {
@@ -283,22 +254,8 @@ export function calculatePayout(bet: number, result: 'win' | 'lose' | 'push', is
 }
 
 export function shouldDealerHit(dealerHand: (Card | PhysicalCard)[], hitSoft17: boolean = false): boolean {
-  const value = calculateHandValue(dealerHand)
-  
-  if (value < 17) return true
-  if (value > 17) return false
-  
-  if (hitSoft17 && value === 17) {
-    let hasAce = false
-    let total = 0
-    for (const card of dealerHand) {
-      if (card.rank === 'A') hasAce = true
-      total += getCardValue(card.rank)
-    }
-    return hasAce && total > 17
-  }
-  
-  return false
+  const { low, high } = calculateHandValues(dealerHand)
+  return high < 17 || (hitSoft17 && high === 17 && low < high)
 }
 
 export function getCardSymbol(suit: Suit): string {

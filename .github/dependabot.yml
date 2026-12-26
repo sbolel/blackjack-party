@@ -18,9 +18,8 @@ updates:
       semver-minor-days: 3
       semver-patch-days: 1
     groups:
-      spark-integrations:
+      github-integrations:
         patterns:
-          - "@github/spark"
           - "@octokit/*"
           - "octokit"
         update-types:
@@ -40,10 +39,8 @@ updates:
           - "clsx"
           - "cmdk"
           - "embla-carousel-react"
-          - "framer-motion"
           - "input-otp"
           - "lucide-react"
-          - "next-themes"
           - "react-day-picker"
           - "react-error-boundary"
           - "react-hook-form"

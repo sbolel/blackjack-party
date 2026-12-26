@@ -1,127 +1,183 @@
-import { useEffect, useCallback, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import type {
+  CreateRoomRequest,
+  JoinRoomRequest,
+  RoomActionType,
+  RoomSession,
+  RoomSessionResponse,
+  RoomView,
+} from '@/lib/roomProtocol'
 
-type SyncedState = {
-  roomId: string
-  lastUpdate?: number
+export interface RoomConnection extends RoomSession {
+  initialRoom?: RoomView
 }
 
-interface GameSyncOptions<TState extends SyncedState> {
-  roomId: string
-  playerId: string
-  onStateUpdate: (state: TState) => void
-  enabled: boolean
-}
+export class RoomRequestError extends Error {
+  readonly status: number
 
-export function useGameSync<TState extends SyncedState>({ roomId, playerId, onStateUpdate, enabled }: GameSyncOptions<TState>) {
-  const pollIntervalRef = useRef<number | null>(null)
-  const lastUpdateRef = useRef<number>(0)
-
-  const syncState = useCallback(async () => {
-    if (!enabled || !roomId) return
-
-    try {
-      const key = `game-room-${roomId}`
-      const state = await spark.kv.get<TState>(key)
-      
-      if (state) {
-        const stateTimestamp = state.lastUpdate || 0
-        if (stateTimestamp > lastUpdateRef.current) {
-          lastUpdateRef.current = stateTimestamp
-          onStateUpdate(state)
-        }
-      }
-    } catch (error) {
-      console.error('Error syncing game state:', error)
-    }
-  }, [roomId, enabled, onStateUpdate])
-
-  const publishState = useCallback(async (state: TState) => {
-    if (!enabled || !roomId) return
-
-    try {
-      const key = `game-room-${roomId}`
-      const stateWithTimestamp = {
-        ...state,
-        lastUpdate: Date.now()
-      }
-      await spark.kv.set(key, stateWithTimestamp)
-      lastUpdateRef.current = Date.now()
-    } catch (error) {
-      console.error('Error publishing game state:', error)
-    }
-  }, [roomId, enabled])
-
-  const updatePlayerStatus = useCallback(async (isActive: boolean) => {
-    if (!enabled || !roomId || !playerId) return
-
-    try {
-      const key = `player-status-${roomId}-${playerId}`
-      await spark.kv.set(key, {
-        playerId,
-        isActive,
-        lastSeen: Date.now()
-      })
-    } catch (error) {
-      console.error('Error updating player status:', error)
-    }
-  }, [roomId, playerId, enabled])
-
-  const getActivePlayers = useCallback(async (): Promise<string[]> => {
-    if (!enabled || !roomId) return []
-
-    try {
-      const allKeys = await spark.kv.keys()
-      const statusKeys = allKeys.filter((key: string) => key.startsWith(`player-status-${roomId}-`))
-      const now = Date.now()
-      const activePlayers: string[] = []
-
-      for (const key of statusKeys) {
-        const status = await spark.kv.get<{ playerId: string; isActive: boolean; lastSeen: number }>(key)
-        if (status && status.isActive && (now - status.lastSeen) < 30000) {
-          activePlayers.push(status.playerId)
-        }
-      }
-
-      return activePlayers
-    } catch (error) {
-      console.error('Error getting active players:', error)
-      return []
-    }
-  }, [roomId, enabled])
-
-  useEffect(() => {
-    if (!enabled) return
-
-    syncState()
-
-    pollIntervalRef.current = setInterval(syncState, 1000)
-
-    return () => {
-      if (pollIntervalRef.current) {
-        clearInterval(pollIntervalRef.current)
-      }
-    }
-  }, [enabled, syncState])
-
-  useEffect(() => {
-    if (!enabled) return
-
-    updatePlayerStatus(true)
-
-    const statusInterval = setInterval(() => {
-      updatePlayerStatus(true)
-    }, 5000)
-
-    return () => {
-      clearInterval(statusInterval)
-      updatePlayerStatus(false)
-    }
-  }, [enabled, updatePlayerStatus])
-
-  return {
-    publishState,
-    syncState,
-    updatePlayerStatus,
-    getActivePlayers
+  constructor(message: string, status: number) {
+    super(message)
+    this.status = status
   }
+}
+
+async function request<T>(path: string, options: {
+  body?: object
+  token?: string
+  signal?: AbortSignal
+} = {}): Promise<T> {
+  const headers = new Headers({ Accept: 'application/json' })
+  if (options.token) headers.set('Authorization', `Bearer ${options.token}`)
+  if (options.body) headers.set('Content-Type', 'application/json')
+  const timeout = AbortSignal.timeout(10_000)
+
+  const response = await fetch(path, {
+    method: options.body ? 'POST' : 'GET',
+    headers,
+    body: options.body ? JSON.stringify(options.body) : undefined,
+    signal: options.signal ? AbortSignal.any([options.signal, timeout]) : timeout,
+    cache: 'no-store',
+  })
+
+  if (!response.ok) {
+    const details = await response.json().catch(() => null)
+    const message = typeof details?.error === 'string' ? details.error : 'The room service did not complete your request.'
+    throw new RoomRequestError(message, response.status)
+  }
+
+  return response.status === 204 ? undefined as T : await response.json() as T
+}
+
+const roomPath = (roomId: string) => `/api/rooms/${encodeURIComponent(roomId)}`
+
+export function createRoom(body: CreateRoomRequest) {
+  return request<RoomSessionResponse>('/api/rooms', { body })
+}
+
+export function joinRoom(roomId: string, body: JoinRoomRequest) {
+  return request<RoomSessionResponse>(`${roomPath(roomId)}/join`, { body })
+}
+
+function endedSession(error: unknown): error is RoomRequestError {
+  return error instanceof RoomRequestError && [401, 404, 410].includes(error.status)
+}
+
+function applyRoom(current: RoomView | undefined, incoming: RoomView) {
+  return current && current.version >= incoming.version ? current : incoming
+}
+
+export function useGameSync(session: RoomConnection | null, onEnded: (message: string) => void) {
+  const [rooms, setRooms] = useState<{ token: string; room: RoomView }>()
+  const [pollError, setPollError] = useState<{ token: string; message: string }>()
+  const [pendingToken, setPendingToken] = useState<string>()
+  const activeRequest = useRef<{ token: string; controller: AbortController } | null>(null)
+  const connection = useRef<{ token: string; controller: AbortController } | null>(null)
+
+  const token = session?.token
+  const room = rooms && rooms.token === token ? rooms.room : session?.initialRoom
+  const connectionError = pollError && pollError.token === token ? pollError.message : undefined
+  const pending = !!token && pendingToken === token
+
+  useEffect(() => {
+    if (!session) return
+
+    const { token, roomId, initialRoom } = session
+    const controller = new AbortController()
+    connection.current = { token, controller }
+    let timer = 0
+
+    async function poll() {
+      try {
+        const snapshot = await request<RoomView>(roomPath(roomId), { token, signal: controller.signal })
+        if (controller.signal.aborted) return
+
+        setRooms((current) => {
+          const previous = current?.token === token ? current.room : initialRoom
+          const room = applyRoom(previous, snapshot)
+          return current?.token === token && current.room === room ? current : { token, room }
+        })
+        setPollError(undefined)
+        timer = window.setTimeout(() => { void poll() }, 1000)
+      } catch (error) {
+        if (controller.signal.aborted) return
+
+        if (endedSession(error)) {
+          onEnded(error.message)
+          return
+        }
+
+        setPollError({ token, message: 'Connection interrupted. Reconnecting…' })
+        timer = window.setTimeout(() => { void poll() }, 2500)
+      }
+    }
+
+    void poll()
+
+    return () => {
+      controller.abort()
+      if (connection.current?.controller === controller) connection.current = null
+      if (activeRequest.current?.token === token) {
+        activeRequest.current.controller.abort()
+        activeRequest.current = null
+      }
+      window.clearTimeout(timer)
+    }
+  }, [session, onEnded])
+
+  async function withSession<T>(operation: (session: RoomSession, signal: AbortSignal) => Promise<T>) {
+    if (!session || connection.current?.token !== session.token || activeRequest.current?.token === session.token) {
+      return undefined
+    }
+
+    const { token } = session
+    const controller = new AbortController()
+    activeRequest.current = { token, controller }
+    setPendingToken(token)
+
+    try {
+      const result = await operation(session, controller.signal)
+      return controller.signal.aborted ? undefined : result
+    } catch (error) {
+      if (controller.signal.aborted) return undefined
+
+      if (endedSession(error)) {
+        onEnded(error.message)
+        return undefined
+      }
+
+      throw error
+    } finally {
+      if (activeRequest.current?.controller === controller) {
+        activeRequest.current = null
+        setPendingToken(undefined)
+      }
+    }
+  }
+
+  async function sendAction(action: RoomActionType, amount?: number) {
+    if (!room) return
+
+    await withSession(async ({ roomId, token }, signal) => {
+      const snapshot = await request<RoomView>(`${roomPath(roomId)}/actions`, {
+        token,
+        signal,
+        body: { version: room.version, action, amount },
+      })
+      if (signal.aborted) return
+
+      setRooms((current) => {
+        const previous = current?.token === token ? current.room : room
+        return { token, room: applyRoom(previous, snapshot) }
+      })
+    })
+  }
+
+  async function leave() {
+    return await withSession(async ({ roomId, token }, signal) => {
+      await request(`${roomPath(roomId)}/leave`, { token, signal, body: {} })
+      return true
+    })
+  }
+
+  return { room, connectionError, pending, sendAction, leave }
 }

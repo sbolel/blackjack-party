@@ -1,5 +1,5 @@
-import { GameState } from './types'
-import { calculateHandValue } from './gameLogic'
+import type { GameState } from './types.ts'
+import { calculateHandValue, isBust, shouldDealerHit } from './gameLogic.ts'
 
 export interface ValidationError {
   code: string
@@ -74,9 +74,20 @@ function validateCardConservation(state: GameState): ValidationError[] {
 
 function validateChipInvariants(state: GameState): ValidationError[] {
   const errors: ValidationError[] = []
+
+  if (!Number.isSafeInteger(state.rules.minBet) || state.rules.minBet <= 0 ||
+      !Number.isSafeInteger(state.rules.maxBet) || state.rules.maxBet < state.rules.minBet) {
+    errors.push(createError('INVALID_BET_LIMITS', 'Table bet limits must be positive integers with minimum at most maximum'))
+  }
   
   for (const player of state.players) {
-    if (player.chips < 0) {
+    if (!Number.isSafeInteger(player.chips)) {
+      errors.push(createError(
+        'INVALID_CHIPS',
+        `Player ${player.name} has a non-integer chip count`,
+        { playerId: player.id, chips: player.chips }
+      ))
+    } else if (player.chips < 0) {
       errors.push(createError(
         'NEGATIVE_CHIPS',
         `Player ${player.name} has negative chips`,
@@ -84,7 +95,13 @@ function validateChipInvariants(state: GameState): ValidationError[] {
       ))
     }
     
-    if (player.currentBet < 0) {
+    if (!Number.isSafeInteger(player.currentBet)) {
+      errors.push(createError(
+        'INVALID_BET_AMOUNT',
+        `Player ${player.name} has a non-integer bet`,
+        { playerId: player.id, bet: player.currentBet }
+      ))
+    } else if (player.currentBet < 0) {
       errors.push(createError(
         'NEGATIVE_BET',
         `Player ${player.name} has negative bet`,
@@ -114,36 +131,31 @@ function validateChipInvariants(state: GameState): ValidationError[] {
 
 function validatePhaseConsistency(state: GameState): ValidationError[] {
   const errors: ValidationError[] = []
+
+  if (state.roundSettled && state.phase !== 'results') {
+    errors.push(createError('PHASE_CONSISTENCY', 'A settled round must be in the results phase'))
+  }
   
   switch (state.phase) {
     case 'lobby':
+    case 'betting':
+    case 'dealing':
       if (state.dealerHand.length > 0) {
-        errors.push(createError('PHASE_CONSISTENCY', 'Dealer should not have cards in lobby phase'))
+        errors.push(createError('PHASE_CONSISTENCY', `Dealer should not have cards in ${state.phase} phase`))
       }
       for (const player of state.players) {
         if (player.hand.length > 0) {
-          errors.push(createError('PHASE_CONSISTENCY', `Player ${player.name} should not have cards in lobby phase`))
+          errors.push(createError('PHASE_CONSISTENCY', `Player ${player.name} should not have cards in ${state.phase} phase`))
         }
-        if (player.currentBet > 0) {
+        if (state.phase === 'lobby' && player.currentBet > 0) {
           errors.push(createError('PHASE_CONSISTENCY', `Player ${player.name} should not have bet in lobby phase`))
         }
       }
       break
       
-    case 'betting':
-      if (state.dealerHand.length > 0) {
-        errors.push(createError('PHASE_CONSISTENCY', 'Dealer should not have cards in betting phase'))
-      }
-      for (const player of state.players) {
-        if (player.hand.length > 0) {
-          errors.push(createError('PHASE_CONSISTENCY', `Player ${player.name} should not have cards in betting phase`))
-        }
-      }
-      break
-      
-    case 'dealing':
     case 'playing':
     case 'dealer-turn':
+    case 'results':
       if (state.dealerHand.length < 2) {
         errors.push(createError('PHASE_CONSISTENCY', `Dealer should have at least 2 cards in ${state.phase} phase`))
       }
@@ -152,13 +164,7 @@ function validatePhaseConsistency(state: GameState): ValidationError[] {
           errors.push(createError('PHASE_CONSISTENCY', `Player ${player.name} with bet should have at least 2 cards in ${state.phase} phase`))
         }
       }
-      break
-      
-    case 'results':
-      if (state.dealerHand.length < 2) {
-        errors.push(createError('PHASE_CONSISTENCY', 'Dealer should have cards in results phase'))
-      }
-      if (!state.dealerRevealed) {
+      if (state.phase === 'results' && !state.dealerRevealed) {
         errors.push(createError('PHASE_CONSISTENCY', 'Dealer cards should be revealed in results phase'))
       }
       break
@@ -168,42 +174,17 @@ function validatePhaseConsistency(state: GameState): ValidationError[] {
 }
 
 function validateDealerRules(state: GameState): ValidationError[] {
-  const errors: ValidationError[] = []
-  
-  if (state.phase === 'results' && state.dealerRevealed) {
-    const dealerValue = calculateHandValue(state.dealerHand)
-    const dealerBust = dealerValue > 21
-    
-    if (!dealerBust) {
-      if (dealerValue < 17) {
-        errors.push(createError(
-          'DEALER_RULE_VIOLATION',
-          'Dealer should have hit (value < 17)',
-          { dealerValue }
-        ))
-      }
-      
-      if (dealerValue === 17 && state.rules.dealerHitsSoft17) {
-        let hasAce = false
-        let total = 0
-        for (const card of state.dealerHand) {
-          if (card.rank === 'A') hasAce = true
-          total += card.rank === 'A' ? 11 : (card.rank === 'J' || card.rank === 'Q' || card.rank === 'K' ? 10 : parseInt(card.rank))
-        }
-        const isSoft17 = hasAce && total > 17
-        
-        if (isSoft17) {
-          errors.push(createError(
-            'DEALER_RULE_VIOLATION',
-            'Dealer should have hit soft 17',
-            { dealerValue }
-          ))
-        }
-      }
-    }
+  if (state.phase !== 'results' || !state.dealerRevealed ||
+      !state.players.some(player => player.currentBet > 0 && !isBust(player.hand)) ||
+      !shouldDealerHit(state.dealerHand, state.rules.dealerHitsSoft17)) {
+    return []
   }
-  
-  return errors
+
+  return [createError(
+    'DEALER_RULE_VIOLATION',
+    'Dealer should have hit under the table rules',
+    { dealerValue: calculateHandValue(state.dealerHand) }
+  )]
 }
 
 function validatePlayerCount(state: GameState): ValidationError[] {
@@ -229,16 +210,17 @@ function validatePlayerCount(state: GameState): ValidationError[] {
 
 function validateCurrentPlayer(state: GameState): ValidationError[] {
   const errors: ValidationError[] = []
+  const emptyLobby = state.phase === 'lobby' && state.players.length === 0 && state.currentPlayerIndex === 0
   
-  if (state.currentPlayerIndex < 0) {
+  if (!Number.isSafeInteger(state.currentPlayerIndex) || state.currentPlayerIndex < 0) {
     errors.push(createError(
       'INVALID_PLAYER_INDEX',
-      'Current player index is negative',
+      'Current player index must be a nonnegative integer',
       { currentPlayerIndex: state.currentPlayerIndex }
     ))
   }
   
-  if (state.currentPlayerIndex >= state.players.length) {
+  if (!emptyLobby && state.currentPlayerIndex >= state.players.length) {
     errors.push(createError(
       'INVALID_PLAYER_INDEX',
       'Current player index is out of bounds',
