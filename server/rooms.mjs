@@ -1,11 +1,13 @@
 import { randomBytes } from 'node:crypto';
 import { createPlayer } from '../src/lib/gameLogic.ts';
-import { advanceTable, createTable, TableActionError } from '../src/lib/table.ts';
+import { advanceTable, canPlaceMinimumBet, createTable, TableActionError } from '../src/lib/table.ts';
 
 const PHASE_DELAYS = { dealing: 450, 'dealer-turn': 1000 };
 const ACTIONS = new Set(['start', 'bet', 'hit', 'stand', 'next-round']);
 const MAX_ROOMS = 500;
 const MAX_HISTORY = 100;
+const ADMISSION_RETRY_WINDOW = 120_000;
+const ADMISSION_ENDED = 'This room admission has ended. Submit again to start a new request.';
 
 export class RoomError extends Error {
   constructor(status, message) {
@@ -36,6 +38,7 @@ export function createRoomStore({
 } = {}) {
   const rooms = new Map();
   const retired = new Set();
+  const admissions = new Map();
 
   function findRoom(id) {
     const room = rooms.get(id);
@@ -47,9 +50,28 @@ export function createRoomStore({
     throw new RoomError(404, 'Room not found.');
   }
 
+  function endAdmission(key) {
+    const admission = admissions.get(key);
+    if (!admission) return;
+
+    const remaining = admission.expiresAt - now();
+    if (remaining <= 0) {
+      admissions.delete(key);
+      return;
+    }
+
+    const ended = { fingerprint: admission.fingerprint, expiresAt: admission.expiresAt, ended: true };
+    ended.timer = setTimeout(() => {
+      if (admissions.get(key) === ended) admissions.delete(key);
+    }, remaining);
+    ended.timer.unref();
+    admissions.set(key, ended);
+  }
+
   function retire(room) {
     clearTimeout(room.timer);
     rooms.delete(room.game.roomId);
+    for (const seat of room.seats.values()) endAdmission(seat.admissionKey);
     retired.add(room.game.roomId);
     if (retired.size > MAX_ROOMS) retired.delete(retired.keys().next().value);
   }
@@ -114,11 +136,34 @@ export function createRoomStore({
     room.seats.delete(seat.token);
     room.byId.delete(seat.id);
     room.history.delete(seat.id);
+    endAdmission(seat.admissionKey);
     const { game } = room;
     const players = game.phase === 'lobby'
       ? game.players.filter(player => player.id !== seat.id)
       : game.players.map(player => player.id === seat.id ? { ...player, inactive: true } : player);
     commit(room, { ...game, players });
+  }
+
+  function isPresent(room, seat, time) {
+    return seat && (seat === room.host || seat.lastSeen + guestGrace > time);
+  }
+
+  function skipAbsentTurns(room, time) {
+    for (let count = 0; count < room.game.players.length; count++) {
+      const due = dueSeat(room);
+      if (!due || isPresent(room, due.seat, time)) break;
+      transition(room, { type: 'skip' }, due.player.id);
+    }
+  }
+
+  function resumeBetting(room, time) {
+    if (room.game.phase !== 'waiting-for-players') return;
+
+    const eligible = room.game.players.filter(player => canPlaceMinimumBet(player, room.game.minBet));
+    if (eligible.length && !eligible.some(player => isPresent(room, room.byId.get(player.id), time))) return;
+
+    transition(room, { type: 'resume-betting' });
+    skipAbsentTurns(room, time);
   }
 
   function advanceClock(room) {
@@ -140,12 +185,8 @@ export function createRoomStore({
       else if (room.game.phase === 'dealer-turn') transition(room, { type: 'dealer' });
     }
 
-    // At most one pass over the seats can be needed to resolve absent turns.
-    for (let count = 0; count < room.game.players.length; count++) {
-      const due = dueSeat(room);
-      if (!due || due.seat === room.host || (due.seat && due.seat.lastSeen + guestGrace > time)) break;
-      transition(room, { type: 'skip' }, due.player.id);
-    }
+    skipAbsentTurns(room, time);
+    resumeBetting(room, time);
   }
 
   function schedule(room) {
@@ -181,14 +222,63 @@ export function createRoomStore({
     return seat;
   }
 
+  function connectedView(room, token) {
+    const seat = member(room, token);
+    resumeBetting(room, seat.lastSeen);
+    schedule(room);
+    return roomView(room, seat);
+  }
+
+  function replayAdmission(key, fingerprint) {
+    const admission = admissions.get(key);
+    if (!admission) return;
+
+    const expired = admission.expiresAt <= now();
+    if (admission.ended && expired) {
+      clearTimeout(admission.timer);
+      admissions.delete(key);
+      return;
+    }
+    if (admission.fingerprint !== fingerprint) {
+      throw new RoomError(409, 'This retry key belongs to a different room request.');
+    }
+    if (admission.ended) throw new RoomError(410, ADMISSION_ENDED);
+    if (expired) {
+      throw new RoomError(410, 'This admission retry has expired. Submit again to start a new request.');
+    }
+
+    const room = findRoom(admission.roomId);
+    // Advancing the clock in findRoom can expire a lobby seat during this retry.
+    if (!room.seats.has(admission.token)) throw new RoomError(410, ADMISSION_ENDED);
+    return { token: admission.token, room: connectedView(room, admission.token) };
+  }
+
+  function admit(room, seat, key, fingerprint) {
+    if (key) {
+      seat.admissionKey = key;
+      admissions.set(key, {
+        fingerprint,
+        roomId: room.game.roomId,
+        token: seat.token,
+        expiresAt: seat.lastSeen + ADMISSION_RETRY_WINDOW,
+      });
+    }
+    schedule(room);
+    return { token: seat.token, room: roomView(room, seat) };
+  }
+
   return {
-    create(body) {
-      if (rooms.size >= MAX_ROOMS) throw new RoomError(503, 'The room server is full. Try again shortly.');
+    create(body, key) {
       const roomName = name(body.roomName, 'Room name', 30);
       const playerName = name(body.playerName, 'Player name', 20);
       const maxPlayers = integer(body.maxPlayers, 2, 4, 'Seat count');
       const startingChips = integer(body.startingChips, 100, 10_000, 'Starting chips');
       const minBet = integer(body.minBet, 5, Math.min(100, startingChips), 'Minimum bet');
+      const fingerprint = JSON.stringify(['create', roomName, playerName, maxPlayers, startingChips, minBet]);
+      const retry = replayAdmission(key, fingerprint);
+      if (retry) return retry;
+      if (rooms.size >= MAX_ROOMS) throw new RoomError(503, 'The room server is full. Try again shortly.');
+
       let roomId;
       do {
         roomId = randomBytes(3).toString('hex').toUpperCase();
@@ -205,32 +295,33 @@ export function createRoomStore({
       };
       room.host = addSeat(room, player);
       rooms.set(roomId, room);
-      schedule(room);
-      return { token: room.host.token, room: roomView(room, room.host) };
+      return admit(room, room.host, key, fingerprint);
     },
 
-    join(id, body) {
+    join(id, body, key) {
+      const playerName = name(body.playerName, 'Player name', 20);
+      const fingerprint = JSON.stringify(['join', id, playerName]);
+      const retry = replayAdmission(key, fingerprint);
+      if (retry) return retry;
+
       const room = findRoom(id);
       if (room.game.phase !== 'lobby') throw new RoomError(409, 'This game has already started. Resume from the browser that joined.');
       if (room.game.players.length >= room.game.maxPlayers) throw new RoomError(409, 'This room is full.');
-      const player = createPlayer(name(body.playerName, 'Player name', 20), room.game.startingChips);
+      const player = createPlayer(playerName, room.game.startingChips);
       const seat = addSeat(room, player);
       commit(room, { ...room.game, players: [...room.game.players, player] });
-      schedule(room);
-      return { token: seat.token, room: roomView(room, seat) };
+      return admit(room, seat, key, fingerprint);
     },
 
     read(id, token) {
-      const room = findRoom(id);
-      const seat = member(room, token);
-      schedule(room);
-      return roomView(room, seat);
+      return connectedView(findRoom(id), token);
     },
 
     act(id, token, body) {
       const room = findRoom(id);
       const seat = member(room, token);
       try {
+        resumeBetting(room, seat.lastSeen);
         const version = integer(body.version, 1, Number.MAX_SAFE_INTEGER, 'Room version');
         if (!ACTIONS.has(body.action)) throw new RoomError(400, 'Unknown game action.');
         if ((body.action === 'start' || body.action === 'next-round') && seat !== room.host) {
@@ -264,8 +355,10 @@ export function createRoomStore({
 
     close() {
       for (const room of rooms.values()) clearTimeout(room.timer);
+      for (const admission of admissions.values()) clearTimeout(admission.timer);
       rooms.clear();
       retired.clear();
+      admissions.clear();
     },
   };
 }
