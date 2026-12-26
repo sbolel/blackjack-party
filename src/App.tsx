@@ -248,7 +248,7 @@ function App() {
     )
   }
 
-  const activePlayer = game.players[game.currentPlayerIndex]
+  const activePlayer = game.phase === 'waiting-for-players' ? undefined : game.players[game.currentPlayerIndex]
   const currentPlayer = session ? game.players.find((player) => player.id === room?.playerId) : activePlayer
   const isActivePlayer = !!currentPlayer && currentPlayer.id === activePlayer?.id && !currentPlayer.inactive
   const canPlay = isActivePlayer && currentPlayer?.status === 'playing'

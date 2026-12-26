@@ -118,6 +118,61 @@ test('an absent guest sits out after the grace period and can resume on the same
   assert.throws(() => store.read(id, guest.token), { status: 410 });
 });
 
+function startRoundWithoutFundedHost(t) {
+  const { store, host, id, tick } = fixture(t);
+  const guest = store.join(id, { playerName: 'Ben' });
+  roomAction(store, id, host, 'start');
+  roomAction(store, id, host, 'bet', config.startingChips);
+  roomAction(store, id, guest, 'bet', config.minBet);
+  tick(1);
+  let view = store.read(id, host.token);
+  const sessions = new Map([[host.room.playerId, host], [guest.room.playerId, guest]]);
+  while (view.game.phase === 'playing') {
+    const player = view.game.players[view.game.currentPlayerIndex];
+    view = roomAction(store, id, sessions.get(player.id), 'stand');
+  }
+  tick(1);
+  const results = store.read(id, host.token);
+  assert.equal(results.game.players[0].chips, 0);
+  assert.ok(results.game.players[1].chips >= config.minBet);
+  const betting = roomAction(store, id, host, 'next-round');
+  assert.equal(betting.game.players[betting.game.currentPlayerIndex].id, guest.room.playerId);
+  tick(60);
+  return { store, host, guest, id };
+}
+
+test('an empty betting round waits for the only funded guest to resume', (t) => {
+  const { store, host, guest, id } = startRoundWithoutFundedHost(t);
+  const waiting = store.read(id, host.token);
+  assert.equal(waiting.game.phase, 'waiting-for-players');
+  assert.equal(store.read(id, host.token).version, waiting.version);
+  assert.throws(() => roomAction(store, id, host, 'next-round'), { status: 409 });
+
+  const resumed = store.read(id, guest.token);
+  assert.equal(resumed.playerId, guest.room.playerId);
+  assert.equal(resumed.game.phase, 'betting');
+  assert.equal(resumed.game.roundNumber, waiting.game.roundNumber);
+  assert.equal(resumed.game.players[resumed.game.currentPlayerIndex].id, guest.room.playerId);
+  assert.equal(resumed.game.players[1].chips, waiting.game.players[1].chips);
+  assert.equal(resumed.history.length, 1);
+  assert.throws(() => store.act(id, guest.token, {
+    version: waiting.version, action: 'bet', amount: config.minBet,
+  }), { status: 409 });
+  const wagered = roomAction(store, id, guest, 'bet', config.minBet);
+  assert.equal(wagered.game.phase, 'dealing');
+  assert.equal(wagered.game.players[1].currentBet, config.minBet);
+});
+
+test('the waiting round ends when the only funded guest leaves permanently', (t) => {
+  const { store, host, guest, id } = startRoundWithoutFundedHost(t);
+  assert.equal(store.read(id, host.token).game.phase, 'waiting-for-players');
+  store.leave(id, guest.token);
+  const result = store.read(id, host.token);
+  assert.equal(result.game.phase, 'game-over');
+  assert.equal(result.game.players[1].inactive, true);
+  assert.throws(() => store.read(id, guest.token), { status: 401 });
+});
+
 function request(api, method, url, body, headers = {}) {
   return new Promise((resolve) => {
     const data = Buffer.from(body === undefined ? '' : JSON.stringify(body));
@@ -135,6 +190,107 @@ function request(api, method, url, body, headers = {}) {
     api.middleware(input, response, () => resolve({ status: 404 }));
   });
 }
+
+test('HTTP admission retries recover the original room and last seat after a lost response', async (t) => {
+  let now = 0;
+  const api = createRoomApi(createRoomStore({ now: () => now, hostGrace: 240_000 }));
+  t.after(api.close);
+  const createBody = { ...config, maxPlayers: 2 };
+  const createKey = { 'idempotency-key': 'a'.repeat(32) };
+  const joinKey = { 'idempotency-key': 'b'.repeat(32) };
+  const invalidKey = await request(api, 'POST', '/api/rooms', createBody, { 'idempotency-key': 'invalid' });
+  assert.equal(invalidKey.status, 400);
+  const originalHost = await request(api, 'POST', '/api/rooms', createBody, createKey);
+  const retriedHost = await request(api, 'POST', '/api/rooms', createBody, createKey);
+  assert.equal(retriedHost.status, 201);
+  assert.deepEqual(retriedHost.body, originalHost.body);
+
+  const url = '/api/rooms/' + retriedHost.body.room.game.roomId;
+  const joinBody = { playerName: 'Ben' };
+  const originalGuest = await request(api, 'POST', url + '/join', joinBody, joinKey);
+  const retriedGuest = await request(api, 'POST', url + '/join', joinBody, joinKey);
+  assert.equal(retriedGuest.status, 201);
+  assert.deepEqual(retriedGuest.body, originalGuest.body);
+  assert.equal(retriedGuest.body.room.game.players.length, 2);
+  assert.equal(retriedGuest.headers['Cache-Control'], 'no-store');
+
+  const wrongBody = await request(api, 'POST', url + '/join', { playerName: 'Cam' }, joinKey);
+  assert.equal(wrongBody.status, 409);
+  assert.equal(wrongBody.body.token, undefined);
+  const wrongRoute = await request(api, 'POST', '/api/rooms', createBody, joinKey);
+  assert.equal(wrongRoute.status, 409);
+  assert.equal(wrongRoute.body.token, undefined);
+
+  const started = await request(api, 'POST', url + '/actions', {
+    version: retriedGuest.body.room.version, action: 'start',
+  }, { authorization: 'Bearer ' + retriedHost.body.token });
+  assert.equal(started.status, 200);
+  const activeRetry = await request(api, 'POST', url + '/join', joinBody, joinKey);
+  assert.equal(activeRetry.status, 201);
+  assert.equal(activeRetry.body.token, originalGuest.body.token);
+  assert.equal(activeRetry.body.room.version, started.body.version);
+  assert.equal(activeRetry.body.room.game.phase, 'betting');
+
+  now = 120_000;
+  const expired = await request(api, 'POST', url + '/join', joinBody, joinKey);
+  assert.equal(expired.status, 410);
+  assert.equal(expired.body.token, undefined);
+  const authenticated = await request(api, 'GET', url, undefined, { authorization: 'Bearer ' + originalGuest.body.token });
+  assert.equal(authenticated.status, 200);
+  assert.equal(authenticated.body.playerId, originalGuest.body.room.playerId);
+});
+
+test('a create retry cannot reopen a closed room during the original retry window', async (t) => {
+  let now = 0;
+  const api = createRoomApi(createRoomStore({ now: () => now }));
+  t.after(api.close);
+  const key = { 'idempotency-key': 'a'.repeat(32) };
+  const original = await request(api, 'POST', '/api/rooms', config, key);
+  assert.equal(original.status, 201);
+  const originalRoom = original.body.room.game.roomId;
+
+  now = 1_000;
+  const left = await request(api, 'POST', `/api/rooms/${originalRoom}/leave`, {}, {
+    authorization: `Bearer ${original.body.token}`,
+  });
+  assert.equal(left.status, 204);
+
+  now = 119_999;
+  const retry = await request(api, 'POST', '/api/rooms', config, key);
+  assert.equal(retry.status, 410);
+  assert.equal(retry.body.token, undefined);
+
+  now = 120_000;
+  const fresh = await request(api, 'POST', '/api/rooms', config, key);
+  assert.equal(fresh.status, 201);
+  assert.notEqual(fresh.body.room.game.roomId, originalRoom);
+});
+
+test('join retries cannot reclaim an expired lobby seat during the retry window', async (t) => {
+  let now = 0;
+  const api = createRoomApi(createRoomStore({ now: () => now }));
+  t.after(api.close);
+  const host = await request(api, 'POST', '/api/rooms', { ...config, maxPlayers: 2 });
+  const url = `/api/rooms/${host.body.room.game.roomId}`;
+  const joinBody = { playerName: 'Ben' };
+  const key = { 'idempotency-key': 'b'.repeat(32) };
+  const original = await request(api, 'POST', `${url}/join`, joinBody, key);
+  assert.equal(original.status, 201);
+
+  // The first retry advances the room clock and expires the original seat itself.
+  now = 60_000;
+  const retry = await request(api, 'POST', `${url}/join`, joinBody, key);
+  assert.equal(retry.status, 410);
+  assert.equal(retry.body.token, undefined);
+  const repeated = await request(api, 'POST', `${url}/join`, joinBody, key);
+  assert.equal(repeated.status, 410);
+  assert.equal(repeated.body.token, undefined);
+
+  const fresh = await request(api, 'POST', `${url}/join`, joinBody, { 'idempotency-key': 'c'.repeat(32) });
+  assert.equal(fresh.status, 201);
+  assert.notEqual(fresh.body.room.playerId, original.body.room.playerId);
+  assert.equal(fresh.body.room.game.players.length, 2);
+});
 
 test('HTTP admission handles concurrent requests and denies invalid requests', async (t) => {
   const api = createRoomApi();
