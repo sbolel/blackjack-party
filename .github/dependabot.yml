@@ -110,10 +110,6 @@ updates:
     commit-message:
       prefix: "ci"
       include: "scope"
-    cooldown:
-      semver-major-days: 14
-      semver-minor-days: 3
-      semver-patch-days: 1
     groups:
       github-actions-minor-patch:
         patterns:
