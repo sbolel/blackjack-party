@@ -69,6 +69,14 @@ function token(request) {
   return value;
 }
 
+function admissionKey(request) {
+  const key = request.headers['idempotency-key'];
+  if (key !== undefined && (typeof key !== 'string' || !/^[a-f0-9]{32}$/.test(key))) {
+    throw new RoomError(400, 'Invalid room admission retry key.');
+  }
+  return key;
+}
+
 export function createRoomApi(store = createRoomStore()) {
   function middleware(request, response, next) {
     const path = request.url?.split('?')[0] ?? '';
@@ -80,7 +88,8 @@ export function createRoomApi(store = createRoomStore()) {
     try {
       validateOrigin(request);
       if (path === '/api/rooms' && request.method === 'POST') {
-        reply(response, 201, store.create(await readObject(request)));
+        const key = admissionKey(request);
+        reply(response, 201, store.create(await readObject(request), key));
         return;
       }
       const match = path.match(ROOM_PATH);
@@ -89,7 +98,8 @@ export function createRoomApi(store = createRoomStore()) {
       if (request.method === 'GET' && !action) {
         reply(response, 200, store.read(id, token(request)));
       } else if (request.method === 'POST' && action === 'join') {
-        reply(response, 201, store.join(id, await readObject(request)));
+        const key = admissionKey(request);
+        reply(response, 201, store.join(id, await readObject(request), key));
       } else if (request.method === 'POST' && action === 'actions') {
         const credential = token(request);
         reply(response, 200, store.act(id, credential, await readObject(request)));

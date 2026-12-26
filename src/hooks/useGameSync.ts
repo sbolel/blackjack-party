@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { readStored, writeStored } from '@/lib/browserStorage'
 import type {
   CreateRoomRequest,
   JoinRoomRequest,
@@ -25,10 +26,12 @@ async function request<T>(path: string, options: {
   body?: object
   token?: string
   signal?: AbortSignal
+  admissionKey?: string
 } = {}): Promise<T> {
   const headers = new Headers({ Accept: 'application/json' })
   if (options.token) headers.set('Authorization', `Bearer ${options.token}`)
   if (options.body) headers.set('Content-Type', 'application/json')
+  if (options.admissionKey) headers.set('Idempotency-Key', options.admissionKey)
   const timeout = AbortSignal.timeout(10_000)
 
   const response = await fetch(path, {
@@ -50,12 +53,42 @@ async function request<T>(path: string, options: {
 
 const roomPath = (roomId: string) => `/api/rooms/${encodeURIComponent(roomId)}`
 
+type AdmissionKind = 'create' | 'join'
+type AdmissionAttempt = { fingerprint: string; key: string }
+const pendingAdmissions = new Map<AdmissionKind, AdmissionAttempt>()
+
+async function admit(kind: AdmissionKind, path: string, body: CreateRoomRequest | JoinRoomRequest) {
+  const storageKey = `blackjack:pending-room-${kind}:v1`
+  const fingerprint = JSON.stringify([path, body])
+  const previous = pendingAdmissions.get(kind) ?? readStored<AdmissionAttempt>('sessionStorage', storageKey)
+  const key = previous?.fingerprint === fingerprint && typeof previous.key === 'string' && /^[a-f0-9]{32}$/.test(previous.key)
+    ? previous.key
+    : Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('')
+  const attempt = { fingerprint, key }
+  pendingAdmissions.set(kind, attempt)
+  writeStored('sessionStorage', storageKey, attempt)
+
+  function clearAttempt() {
+    pendingAdmissions.delete(kind)
+    writeStored('sessionStorage', storageKey, null)
+  }
+
+  try {
+    const result = await request<RoomSessionResponse>(path, { body, admissionKey: key })
+    clearAttempt()
+    return result
+  } catch (error) {
+    if (error instanceof RoomRequestError && error.status === 410) clearAttempt()
+    throw error
+  }
+}
+
 export function createRoom(body: CreateRoomRequest) {
-  return request<RoomSessionResponse>('/api/rooms', { body })
+  return admit('create', '/api/rooms', body)
 }
 
 export function joinRoom(roomId: string, body: JoinRoomRequest) {
-  return request<RoomSessionResponse>(`${roomPath(roomId)}/join`, { body })
+  return admit('join', `${roomPath(roomId)}/join`, body)
 }
 
 function endedSession(error: unknown): error is RoomRequestError {

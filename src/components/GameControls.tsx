@@ -69,6 +69,9 @@ export function GameControls({
     case 'results':
       status = canStartNextRound ? 'Round complete.' : 'Round complete. Waiting for the host.'
       break
+    case 'waiting-for-players':
+      status = 'Betting is paused until a player with enough chips reconnects.'
+      break
     case 'lobby':
       status = 'Waiting to start...'
       break

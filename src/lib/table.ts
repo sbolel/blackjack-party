@@ -20,7 +20,7 @@ export interface TableConfig {
 
 export type TableAction =
   | { type: 'bet'; amount: number }
-  | { type: 'start' | 'hit' | 'stand' | 'next-round' | 'deal' | 'dealer' | 'skip' }
+  | { type: 'start' | 'hit' | 'stand' | 'next-round' | 'deal' | 'dealer' | 'skip' | 'resume-betting' }
 
 export class TableActionError extends Error {}
 class EmptyDeckError extends Error {}
@@ -55,11 +55,23 @@ const hasBet = (player: AppPlayer) => player.currentBet > 0
 const needsBet = (player: AppPlayer) => player.status === 'waiting' && !hasBet(player)
 const canPlay = (player: AppPlayer) => player.status === 'playing'
 
+export function canPlaceMinimumBet(player: AppPlayer, minBet: number): boolean {
+  return !player.inactive && player.chips >= minBet
+}
+
 function finishBettingTurn(game: AppGameState, players: AppPlayer[]): AppGameState {
   const next = players.findIndex(needsBet)
   if (next >= 0) return { ...game, players, currentPlayerIndex: next }
+  if (players.some(hasBet)) return { ...game, players, phase: 'dealing' }
+  if (game.isOnline && players.some(player => canPlaceMinimumBet(player, game.minBet))) {
+    return { ...game, players, phase: 'waiting-for-players' }
+  }
 
-  return { ...game, players, phase: players.some(hasBet) ? 'dealing' : 'game-over' }
+  return { ...game, players, phase: 'game-over' }
+}
+
+function resetBettingStatus(game: AppGameState, player: AppPlayer): AppPlayer {
+  return { ...player, status: canPlaceMinimumBet(player, game.minBet) ? 'waiting' : 'lost' }
 }
 
 function finishPlayingTurn(game: AppGameState, players: AppPlayer[]): AppGameState {
@@ -149,10 +161,9 @@ function settleRound(game: AppGameState, refund = false): TableTransition {
 
 function nextRound(game: AppGameState): AppGameState {
   const players = game.players.map((player) => ({
-    ...player,
+    ...resetBettingStatus(game, player),
     hand: [],
     currentBet: 0,
-    status: player.chips >= game.minBet && !player.inactive ? 'waiting' as const : 'lost' as const,
   }))
   const first = players.findIndex(needsBet)
   if (first < 0) return { ...game, phase: 'game-over' }
@@ -231,6 +242,12 @@ function transitionTable(game: AppGameState, action: TableAction, actorId?: stri
     case 'dealer':
       if (game.phase === 'dealer-turn') return settleRound(game)
       break
+    case 'resume-betting': {
+      if (game.phase !== 'waiting-for-players') break
+
+      const players = game.players.map(player => resetBettingStatus(game, player))
+      return { game: finishBettingTurn({ ...game, phase: 'betting' }, players), entries: [] }
+    }
     case 'skip':
       if (!active || (actorId && active.id !== actorId)) break
 
