@@ -15,7 +15,7 @@ Use this checklist for the first public open-source release and near-term stabil
 - `npm run validate` passes on the release branch.
 - `npm run qa:local` passes on the release branch.
 - `npm run qa` passes the local and online browser flows on the release branch.
-- `.github/workflows/release-validation.yml` runs the release gate in CI with Node from `.nvmrc`, `npm ci`, dependency audit, `npm run validate`, and local hot-seat Playwright QA.
+- `.github/workflows/release-validation.yml` runs the release gate in CI with Node from `.nvmrc`, `npm ci`, dependency audit, `npm run validate`, and Playwright QA for hot-seat and online-room play.
 - Documentation-only changes have their changed Markdown inspected.
 
 ## Gameplay Scope
