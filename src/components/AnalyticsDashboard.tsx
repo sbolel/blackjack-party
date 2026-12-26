@@ -1,5 +1,5 @@
-import { useKV } from '@github/spark/hooks'
-import { BetHistoryEntry } from '@/lib/types'
+import { useMemo } from 'react'
+import type { BetHistoryEntry } from '@/lib/types'
 import { calculatePlayerStatistics, getRecentHistory, aggregateStatsByDay } from '@/lib/analytics'
 import { Card } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
@@ -21,25 +21,28 @@ import { cn } from '@/lib/utils'
 
 interface AnalyticsDashboardProps {
   currentPlayerId: string
+  history: BetHistoryEntry[]
   onClose: () => void
 }
 
-export function AnalyticsDashboard({ currentPlayerId, onClose }: AnalyticsDashboardProps) {
-  const [betHistory] = useKV<BetHistoryEntry[]>('bet-history', [])
-  
-  const history = betHistory || []
-  const stats = calculatePlayerStatistics(history, currentPlayerId)
-  const recentBets = getRecentHistory(history.filter(b => b.playerId === currentPlayerId), 20)
-  const dailyStats = aggregateStatsByDay(history.filter(b => b.playerId === currentPlayerId))
+export function AnalyticsDashboard({ currentPlayerId, history, onClose }: AnalyticsDashboardProps) {
+  const { stats, recentBets, dailyStats } = useMemo(() => {
+    const playerHistory = history.filter(bet => bet.playerId === currentPlayerId)
+    return {
+      stats: calculatePlayerStatistics(playerHistory, currentPlayerId),
+      recentBets: getRecentHistory(playerHistory, 20),
+      dailyStats: aggregateStatsByDay(playerHistory),
+    }
+  }, [history, currentPlayerId])
 
   if (!stats) {
     return (
-      <div className="min-h-screen bg-background flex items-center justify-center p-6">
+      <main className="min-h-screen bg-background flex items-center justify-center p-4 sm:p-6">
         <Card className="p-8 max-w-md w-full text-center">
           <div className="mb-4">
             <ChartLine size={48} className="mx-auto text-muted-foreground" />
           </div>
-          <h2 className="text-2xl font-bold mb-2">No Betting History</h2>
+          <h1 className="text-2xl font-bold mb-2">No Betting History</h1>
           <p className="text-muted-foreground mb-6">
             Start playing to see your statistics and analytics!
           </p>
@@ -47,35 +50,35 @@ export function AnalyticsDashboard({ currentPlayerId, onClose }: AnalyticsDashbo
             Back to Game
           </Button>
         </Card>
-      </div>
+      </main>
     )
   }
 
   return (
-    <div className="min-h-screen bg-background">
-      <div className="border-b border-border bg-card">
-        <div className="container mx-auto px-6 py-4 flex items-center justify-between">
-          <div>
-            <h1 className="text-3xl font-bold" style={{ fontFamily: "'Playfair Display', serif" }}>
+    <main className="min-h-screen bg-background">
+      <header className="border-b border-border bg-card">
+        <div className="container mx-auto px-4 sm:px-6 py-4 flex flex-wrap gap-3 items-center justify-between">
+          <div className="min-w-0">
+            <h1 className="text-2xl sm:text-3xl font-bold">
               Analytics Dashboard
             </h1>
-            <p className="text-sm text-muted-foreground">
+            <p className="text-sm text-muted-foreground wrap-anywhere">
               {stats.playerName}'s Performance Statistics
             </p>
           </div>
           <Button variant="outline" onClick={onClose}>
-            <X size={18} weight="bold" className="mr-2" />
+            <X size={18} weight="bold" aria-hidden />
             Close
           </Button>
         </div>
-      </div>
+      </header>
 
-      <div className="container mx-auto p-6">
+      <div className="container mx-auto p-4 sm:p-6">
         <Tabs defaultValue="overview" className="space-y-6">
           <TabsList className="grid w-full grid-cols-3 max-w-md">
-            <TabsTrigger value="overview">Overview</TabsTrigger>
-            <TabsTrigger value="history">History</TabsTrigger>
-            <TabsTrigger value="trends">Trends</TabsTrigger>
+            <TabsTrigger value="overview" className="px-1">Overview</TabsTrigger>
+            <TabsTrigger value="history" className="px-1">History</TabsTrigger>
+            <TabsTrigger value="trends" className="px-1">Trends</TabsTrigger>
           </TabsList>
 
           <TabsContent value="overview" className="space-y-6">
@@ -104,8 +107,8 @@ export function AnalyticsDashboard({ currentPlayerId, onClose }: AnalyticsDashbo
                 icon={<Fire size={24} className="text-destructive" weight="bold" />}
                 label="Current Streak"
                 value={Math.abs(stats.currentStreak)}
-                subtitle={stats.currentStreak >= 0 ? 'Wins' : 'Losses'}
-                trend={stats.currentStreak >= 0 ? 'up' : 'down'}
+                subtitle={stats.currentStreak === 0 ? 'No active streak' : stats.currentStreak > 0 ? 'Wins' : 'Losses'}
+                trend={stats.currentStreak === 0 ? undefined : stats.currentStreak > 0 ? 'up' : 'down'}
               />
             </div>
 
@@ -117,7 +120,7 @@ export function AnalyticsDashboard({ currentPlayerId, onClose }: AnalyticsDashbo
                 <div className="space-y-3">
                   <StatRow label="Total Bets" value={stats.totalBets} />
                   <StatRow label="Total Wagered" value={stats.totalWagered} isCurrency />
-                  <StatRow label="Average Bet" value={stats.averageBet.toFixed(0)} isCurrency />
+                  <StatRow label="Average Bet" value={Number(stats.averageBet.toFixed(1))} isCurrency />
                   <StatRow label="Total Won" value={stats.totalWon} isCurrency className="text-primary" />
                   <StatRow label="Total Lost" value={stats.totalLost} isCurrency className="text-destructive" />
                 </div>
@@ -163,7 +166,7 @@ export function AnalyticsDashboard({ currentPlayerId, onClose }: AnalyticsDashbo
                     </p>
                   </div>
                   <div>
-                    <p className="text-sm text-muted-foreground mb-1">Time Playing</p>
+                    <p className="text-sm text-muted-foreground mb-1">Time From First to Last Bet</p>
                     <p className="text-sm font-mono">
                       {Math.ceil((stats.lastBet - stats.firstBet) / (1000 * 60 * 60 * 24))} days
                     </p>
@@ -174,7 +177,7 @@ export function AnalyticsDashboard({ currentPlayerId, onClose }: AnalyticsDashbo
 
             <Card className="p-6">
               <h3 className="text-lg font-semibold mb-4">Performance Distribution</h3>
-              <div className="grid grid-cols-4 gap-4">
+              <div className="grid grid-cols-3 gap-4">
                 <div className="text-center">
                   <div className="h-32 flex items-end justify-center mb-2">
                     <div 
@@ -205,16 +208,6 @@ export function AnalyticsDashboard({ currentPlayerId, onClose }: AnalyticsDashbo
                   <p className="text-sm font-semibold">{stats.pushes}</p>
                   <p className="text-xs text-muted-foreground">Pushes</p>
                 </div>
-                <div className="text-center">
-                  <div className="h-32 flex items-end justify-center mb-2">
-                    <div 
-                      className="w-full bg-gold rounded-t-lg transition-all"
-                      style={{ height: `${(stats.blackjacks / stats.totalBets) * 100}%` }}
-                    />
-                  </div>
-                  <p className="text-sm font-semibold">{stats.blackjacks}</p>
-                  <p className="text-xs text-muted-foreground">Blackjacks</p>
-                </div>
               </div>
             </Card>
           </TabsContent>
@@ -230,7 +223,7 @@ export function AnalyticsDashboard({ currentPlayerId, onClose }: AnalyticsDashbo
                   {recentBets.map((bet) => (
                     <div
                       key={bet.id}
-                      className="flex items-center justify-between p-4 rounded-lg border border-border bg-card/50 hover:bg-card transition-colors"
+                      className="flex flex-wrap items-center justify-between gap-2 p-3 sm:p-4 rounded-lg border border-border bg-card/50 hover:bg-card transition-colors"
                     >
                       <div className="flex-1">
                         <div className="flex items-center gap-2 mb-1">
@@ -250,7 +243,7 @@ export function AnalyticsDashboard({ currentPlayerId, onClose }: AnalyticsDashbo
                             Round {bet.roundNumber}
                           </span>
                         </div>
-                        <div className="flex items-center gap-4 text-sm">
+                        <div className="flex flex-wrap items-center gap-x-4 text-sm">
                           <span className="font-mono">
                             Bet: {bet.betAmount} chips
                           </span>
@@ -301,7 +294,7 @@ export function AnalyticsDashboard({ currentPlayerId, onClose }: AnalyticsDashbo
                             {day.netProfit > 0 ? '+' : ''}{day.netProfit}
                           </Badge>
                         </div>
-                        <div className="grid grid-cols-4 gap-4 text-sm">
+                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 text-sm">
                           <div>
                             <p className="text-muted-foreground text-xs mb-1">Bets</p>
                             <p className="font-semibold">{day.totalBets}</p>
@@ -347,7 +340,7 @@ export function AnalyticsDashboard({ currentPlayerId, onClose }: AnalyticsDashbo
           </TabsContent>
         </Tabs>
       </div>
-    </div>
+    </main>
   )
 }
 

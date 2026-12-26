@@ -1,10 +1,10 @@
-import { BetHistoryEntry, PlayerStatistics } from './types'
+import type { BetHistoryEntry, PlayerStatistics } from './types.ts'
 
 export function calculatePlayerStatistics(
   history: BetHistoryEntry[],
   playerId: string
 ): PlayerStatistics | null {
-  const playerHistory = history.filter(h => h.playerId === playerId)
+  const playerHistory = history.filter(h => h.playerId === playerId).sort((a, b) => a.timestamp - b.timestamp)
   
   if (playerHistory.length === 0) return null
 
@@ -21,7 +21,7 @@ export function calculatePlayerStatistics(
   const wins = playerHistory.filter(h => h.result === 'won' || h.result === 'blackjack').length
   const losses = playerHistory.filter(h => h.result === 'lost').length
   const pushes = playerHistory.filter(h => h.result === 'push').length
-  const blackjacks = playerHistory.filter(h => h.result === 'blackjack').length
+  const blackjacks = playerHistory.filter(h => h.isBlackjack || h.result === 'blackjack').length
 
   const winRate = totalBets > 0 ? (wins / totalBets) * 100 : 0
 
@@ -36,12 +36,12 @@ export function calculatePlayerStatistics(
 
   const { currentStreak, longestWinStreak, longestLossStreak } = calculateStreaks(playerHistory)
 
-  const firstBet = playerHistory.length > 0 ? playerHistory[0].timestamp : Date.now()
-  const lastBet = playerHistory.length > 0 ? playerHistory[playerHistory.length - 1].timestamp : Date.now()
+  const firstBet = playerHistory[0].timestamp
+  const lastBet = playerHistory[playerHistory.length - 1].timestamp
 
   return {
     playerId,
-    playerName: playerHistory[0]?.playerName || 'Unknown',
+    playerName: playerHistory[0].playerName || 'Unknown',
     totalBets,
     totalWagered,
     totalWon,
@@ -71,36 +71,17 @@ function calculateStreaks(history: BetHistoryEntry[]): {
   let currentStreak = 0
   let longestWinStreak = 0
   let longestLossStreak = 0
-  let currentWinStreak = 0
-  let currentLossStreak = 0
 
-  for (let i = history.length - 1; i >= 0; i--) {
-    const entry = history[i]
-    const isWin = entry.result === 'won' || entry.result === 'blackjack'
-    const isLoss = entry.result === 'lost'
-
-    if (isWin) {
-      currentWinStreak++
-      currentLossStreak = 0
-      if (i === history.length - 1) {
-        currentStreak = currentWinStreak
-      }
-    } else if (isLoss) {
-      currentLossStreak++
-      currentWinStreak = 0
-      if (i === history.length - 1) {
-        currentStreak = -currentLossStreak
-      }
+  for (const entry of history) {
+    if (entry.result === 'won' || entry.result === 'blackjack') {
+      currentStreak = Math.max(0, currentStreak) + 1
+      longestWinStreak = Math.max(longestWinStreak, currentStreak)
+    } else if (entry.result === 'lost') {
+      currentStreak = Math.min(0, currentStreak) - 1
+      longestLossStreak = Math.max(longestLossStreak, -currentStreak)
     } else {
-      if (i === history.length - 1) {
-        currentStreak = 0
-      }
-      currentWinStreak = 0
-      currentLossStreak = 0
+      currentStreak = 0
     }
-
-    longestWinStreak = Math.max(longestWinStreak, currentWinStreak)
-    longestLossStreak = Math.max(longestLossStreak, currentLossStreak)
   }
 
   return { currentStreak, longestWinStreak, longestLossStreak }
@@ -129,7 +110,7 @@ export function aggregateStatsByDay(history: BetHistoryEntry[]): {
   wins: number
   losses: number
 }[] {
-  const dayMap = new Map<string, {
+  const dayMap = new Map<number, {
     totalBets: number
     totalWagered: number
     netProfit: number
@@ -138,8 +119,8 @@ export function aggregateStatsByDay(history: BetHistoryEntry[]): {
   }>()
 
   history.forEach(entry => {
-    const date = new Date(entry.timestamp).toLocaleDateString()
-    const existing = dayMap.get(date) || {
+    const dayStart = new Date(entry.timestamp).setHours(0, 0, 0, 0)
+    const existing = dayMap.get(dayStart) || {
       totalBets: 0,
       totalWagered: 0,
       netProfit: 0,
@@ -153,10 +134,10 @@ export function aggregateStatsByDay(history: BetHistoryEntry[]): {
     if (entry.result === 'won' || entry.result === 'blackjack') existing.wins++
     if (entry.result === 'lost') existing.losses++
 
-    dayMap.set(date, existing)
+    dayMap.set(dayStart, existing)
   })
 
   return Array.from(dayMap.entries())
-    .map(([date, stats]) => ({ date, ...stats }))
-    .sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime())
+    .sort(([a], [b]) => a - b)
+    .map(([dayStart, stats]) => ({ date: new Date(dayStart).toLocaleDateString(), ...stats }))
 }

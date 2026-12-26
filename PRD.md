@@ -1,5 +1,7 @@
 # Planning Guide
 
+This document records the original design. See [Architecture Notes](./docs/architecture.md) for the current runtime, game rules, and room service.
+
 A multiplayer 3D blackjack game that supports both real-time online play and local hot-seat mode, featuring an immersive overhead table view with 3D card rendering and synchronized game states across connected players.
 
 **Experience Qualities**: 

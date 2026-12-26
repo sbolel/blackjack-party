@@ -1,46 +1,28 @@
-import tailwindcss from "@tailwindcss/vite";
-import react from "@vitejs/plugin-react-swc";
-import { defineConfig, PluginOption } from "vite";
+import tailwindcss from '@tailwindcss/vite'
+import react from '@vitejs/plugin-react-swc'
+import { defineConfig, type Plugin } from 'vite'
+import { resolve } from 'node:path'
+import { createRoomApi } from './server/api.mjs'
 
-import sparkPlugin from "@github/spark/spark-vite-plugin";
-import createIconImportProxy from "@github/spark/vitePhosphorIconProxyPlugin";
-import { resolve } from 'path'
-
-const projectRoot = process.env.PROJECT_ROOT || import.meta.dirname
-
-// https://vite.dev/config/
-export default defineConfig({
-  plugins: [
-    react(),
-    tailwindcss(),
-    // DO NOT REMOVE
-    createIconImportProxy() as PluginOption,
-    sparkPlugin() as PluginOption,
-  ],
-  resolve: {
-    alias: {
-      '@': resolve(projectRoot, 'src')
-    }
-  },
-  optimizeDeps: {
-    include: [
-      'react',
-      'react-dom',
-      'react-dom/client',
-      'react-error-boundary',
-      'sonner',
-      'framer-motion',
-      '@phosphor-icons/react',
-      'lucide-react',
-    ],
-    force: true,
-  },
-  server: {
-    warmup: {
-      clientFiles: [
-        './src/main.tsx',
-        './src/App.tsx',
-      ]
-    }
+function roomApi(): Plugin {
+  return {
+    name: 'blackjack-room-api',
+    configureServer(server) {
+      const api = createRoomApi()
+      server.middlewares.use(api.middleware)
+      server.httpServer?.once('close', api.close)
+    },
+    configurePreviewServer(server) {
+      const api = createRoomApi()
+      server.middlewares.use(api.middleware)
+      server.httpServer.once('close', api.close)
+    },
   }
-});
+}
+
+export default defineConfig({
+  plugins: [react(), tailwindcss(), roomApi()],
+  resolve: {
+    alias: { '@': resolve(import.meta.dirname, 'src') },
+  },
+})
