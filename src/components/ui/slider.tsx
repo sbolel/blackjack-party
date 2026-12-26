@@ -11,8 +11,9 @@ function Slider({
   value,
   min = 0,
   max = 100,
+  thumbLabel,
   ...props
-}: ComponentProps<typeof SliderPrimitive.Root>) {
+}: ComponentProps<typeof SliderPrimitive.Root> & { thumbLabel?: string }) {
   const _values = useMemo(
     () =>
       Array.isArray(value)
@@ -53,6 +54,7 @@ function Slider({
         <SliderPrimitive.Thumb
           data-slot="slider-thumb"
           key={index}
+          aria-label={thumbLabel}
           className="border-gold bg-gold text-gold-foreground ring-gold/50 block size-6 shrink-0 rounded-full border-3 shadow-xl transition-all hover:scale-110 hover:ring-4 hover:shadow-2xl focus-visible:ring-4 focus-visible:scale-110 focus-visible:outline-hidden disabled:pointer-events-none disabled:opacity-50 cursor-grab active:cursor-grabbing active:scale-95"
           style={{
             boxShadow: 'inset 0 1px 4px rgba(255, 255, 255, 0.3), inset 0 -1px 4px rgba(0, 0, 0, 0.3), 0 4px 12px rgba(0, 0, 0, 0.5)'

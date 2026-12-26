@@ -1,15 +1,16 @@
-import { GameState, Player, PhysicalCard } from './types'
+import type { GameState, Player, PhysicalCard } from './types.ts'
 import { 
   dealCardFromShoe, 
   discardCards, 
+  reshuffleShoe,
   isBlackjack, 
   isBust,
   shouldDealerHit,
   determineWinner,
   calculatePayout,
   updateMetadata
-} from './gameLogic'
-import { assertValidGameState } from './validator'
+} from './gameLogic.ts'
+import { assertValidGameState } from './validator.ts'
 
 export interface EngineError {
   code: string
@@ -39,6 +40,14 @@ export function placeBet(state: GameState, playerId: string, amount: number): En
       'INVALID_PHASE',
       'Bets can only be placed during betting phase',
       { currentPhase: state.phase, playerId, amount }
+    ))
+  }
+
+  if (!Number.isSafeInteger(amount) || amount <= 0) {
+    return err(createEngineError(
+      'INVALID_BET_AMOUNT',
+      'Bet amount must be a positive integer',
+      { playerId, amount }
     ))
   }
 
@@ -132,11 +141,11 @@ export function startRound(state: GameState): EngineResult<GameState> {
     ))
   }
 
-  const playersWithoutBets = state.players.filter(p => p.currentBet === 0)
+  const playersWithoutBets = state.players.filter(p => p.currentBet === 0 && p.chips >= state.rules.minBet)
   if (playersWithoutBets.length > 0) {
     return err(createEngineError(
       'NOT_ALL_BETS_PLACED',
-      'All players must place bets before starting',
+      'All eligible players must place bets before starting',
       { playersWithoutBets: playersWithoutBets.map(p => p.id) }
     ))
   }
@@ -144,7 +153,8 @@ export function startRound(state: GameState): EngineResult<GameState> {
   const newState: GameState = {
     ...state,
     phase: 'dealing',
-    currentPlayerIndex: 0,
+    currentPlayerIndex: state.players.findIndex(p => p.currentBet > 0),
+    roundSettled: false,
     metadata: updateMetadata(state.metadata)
   }
 
@@ -190,7 +200,7 @@ export function dealInitialCards(state: GameState): EngineResult<GameState> {
   let currentShoe = state.shoe
   const updatedPlayers: Player[] = []
   
-  const cardsNeeded = (state.players.length * 2) + 2
+  const cardsNeeded = (state.players.filter(p => p.currentBet > 0).length * 2) + 2
   if (currentShoe.cards.length < cardsNeeded) {
     return err(createEngineError(
       'INSUFFICIENT_CARDS',
@@ -200,6 +210,11 @@ export function dealInitialCards(state: GameState): EngineResult<GameState> {
   }
 
   for (const player of state.players) {
+    if (player.currentBet === 0) {
+      updatedPlayers.push(player)
+      continue
+    }
+
     const card1Result = dealCardFromShoe(currentShoe)
     if (!card1Result) {
       return err(createEngineError('SHOE_EMPTY', 'Shoe ran out of cards during deal'))
@@ -235,6 +250,7 @@ export function dealInitialCards(state: GameState): EngineResult<GameState> {
   currentShoe = dealerCard2Result.updatedShoe
 
   const dealerHand = [dealerCard1Result.card, dealerCard2Result.card]
+  const firstPlayingIndex = updatedPlayers.findIndex(player => player.status === 'playing' && player.currentBet > 0)
 
   const newState: GameState = {
     ...state,
@@ -242,8 +258,8 @@ export function dealInitialCards(state: GameState): EngineResult<GameState> {
     shoe: currentShoe,
     dealerHand,
     dealerRevealed: false,
-    phase: 'playing',
-    currentPlayerIndex: 0,
+    phase: firstPlayingIndex === -1 ? 'dealer-turn' : 'playing',
+    currentPlayerIndex: firstPlayingIndex === -1 ? state.currentPlayerIndex : firstPlayingIndex,
     metadata: updateMetadata(state.metadata)
   }
 
@@ -407,7 +423,7 @@ export function advanceTurn(state: GameState): EngineResult<GameState> {
   }
 
   const nextPlayingIndex = state.players.findIndex((p, idx) => 
-    idx > state.currentPlayerIndex && p.status === 'playing'
+    idx > state.currentPlayerIndex && p.status === 'playing' && p.currentBet > 0
   )
 
   if (nextPlayingIndex !== -1) {
@@ -470,9 +486,9 @@ export function playDealerTurn(state: GameState): EngineResult<GameState> {
   let dealerHand = [...state.dealerHand]
   const dealerRevealed = true
 
-  const allPlayersBust = state.players.every(p => p.status === 'bust')
-  
-  if (!allPlayersBust) {
+  const hasPlayerToCompare = state.players.some(p => p.currentBet > 0 && !isBust(p.hand))
+
+  if (hasPlayerToCompare) {
     while (shouldDealerHit(dealerHand, state.rules.dealerHitsSoft17)) {
       const cardResult = dealCardFromShoe(currentShoe)
       if (!cardResult) {
@@ -529,6 +545,10 @@ export function settleRound(state: GameState): EngineResult<GameState> {
     ))
   }
 
+  if (state.roundSettled) {
+    return err(createEngineError('ROUND_ALREADY_SETTLED', 'Round has already been settled'))
+  }
+
   const updatedPlayers: Player[] = state.players.map(player => {
     if (player.currentBet === 0) {
       return player
@@ -564,6 +584,7 @@ export function settleRound(state: GameState): EngineResult<GameState> {
   const newState: GameState = {
     ...state,
     players: updatedPlayers,
+    roundSettled: true,
     metadata: updateMetadata(state.metadata)
   }
 
@@ -587,6 +608,10 @@ export function prepareNextRound(state: GameState): EngineResult<GameState> {
       'Next round can only be prepared from results phase',
       { currentPhase: state.phase }
     ))
+  }
+
+  if (!state.roundSettled) {
+    return err(createEngineError('ROUND_NOT_SETTLED', 'Settle the round before preparing the next one'))
   }
 
   const allCardsToDiscard: PhysicalCard[] = [
@@ -614,6 +639,7 @@ export function prepareNextRound(state: GameState): EngineResult<GameState> {
       dealerRevealed: false,
       phase: 'game-over',
       currentPlayerIndex: 0,
+      roundSettled: false,
       metadata: updateMetadata(state.metadata)
     }
 
@@ -630,15 +656,19 @@ export function prepareNextRound(state: GameState): EngineResult<GameState> {
     return ok(newState)
   }
 
+  const cardsNeeded = (activePlayers.length * 2) + 2
+  const needsReshuffle = updatedShoe.needsReshuffle || updatedShoe.cards.length < cardsNeeded
+
   const newState: GameState = {
     ...state,
     players: updatedPlayers,
-    shoe: updatedShoe,
+    shoe: needsReshuffle ? reshuffleShoe(updatedShoe) : updatedShoe,
     dealerHand: [],
     dealerRevealed: false,
     phase: 'betting',
-    currentPlayerIndex: 0,
+    currentPlayerIndex: updatedPlayers.findIndex(p => p.chips >= state.rules.minBet),
     roundNumber: state.roundNumber + 1,
+    roundSettled: false,
     metadata: updateMetadata(state.metadata)
   }
 

@@ -1,10 +1,8 @@
 # Blackjack Party
 
-Bring the table to the browser: a polished blackjack game with a cinematic felt table, local hot-seat play, Spark-backed online rooms, and an analytics panel for the end of the hand.
+Blackjack Party is a browser game for two to four players, with local hot-seat play, online rooms, and end-of-round analytics.
 
-[Play Blackjack Party](https://blackjack-party--sbolel.github.app) | [Run locally](#local-development) | [Architecture](./docs/architecture.md) | [Contributing](./CONTRIBUTING.md) | [Security](./SECURITY.md)
-
-> Spark app visibility is controlled outside this repository. If the play link is not public yet, use the local development flow below.
+[Run locally](#local-development) | [Architecture](./docs/architecture.md) | [Contributing](./CONTRIBUTING.md) | [Security](./SECURITY.md)
 
 ![Blackjack Party gameplay showing a dark casino table, dealer cards, two player seats, an active player glow, and Hit and Stand controls.](./docs/assets/readme/blackjack-party-hero.png)
 
@@ -12,7 +10,7 @@ Bring the table to the browser: a polished blackjack game with a cinematic felt 
 
 - **Cinematic table feel:** green felt, card animations, dealer space, player seats, and a focused action panel.
 - **Local hot-seat rounds:** sit two to four players around one browser and play through betting, hitting, standing, dealer resolution, and resets.
-- **Spark-backed online rooms:** create or join rooms with Spark KV-backed state for lightweight browser multiplayer.
+- **Online rooms** let players on the same server join with a room code and resume their seat after refreshing the same tab.
 - **Built-in analytics:** open the analytics panel to inspect game stats and betting history.
 - **Casual only:** no real-money gambling, wagering, payouts, or gambling-service integrations.
 
@@ -32,16 +30,17 @@ npm install
 
 For a clean CI-like install, use `npm ci` instead of `npm install`.
 
-Start the app locally:
+Start the app and room service on the local machine.
 
 ```sh
 npm run dev
 ```
 
-Build the app:
+Build and serve the production bundle with the room service on the same origin.
 
 ```sh
 npm run build
+npm start
 ```
 
 Run the release validation gate:
@@ -50,29 +49,25 @@ Run the release validation gate:
 npm run validate
 ```
 
-Run the Playwright QA smoke test against the local preview build:
+Run the browser tests against the locally built app and room service. Use `npm run qa:local` for the hot-seat cases alone.
 
 ```sh
-npm run qa:local
+npm run qa
 ```
 
-The Playwright config builds the app and serves it from `http://localhost:3000` by default. Override that with `HOST`, `PORT`, `PLAYWRIGHT_BASE_URL`, or `PLAYWRIGHT_CHANNEL` when needed.
-
-`npm run qa:local` stubs Spark runtime and KV requests inside `tests/e2e/local-hot-seat.spec.ts`, so the local hot-seat smoke test does not require live Spark authentication.
+The production server and browser tests use `http://127.0.0.1:3000` by default. `HOST` and `PORT` control the bind address. Playwright also accepts `PLAYWRIGHT_BASE_URL` and `PLAYWRIGHT_CHANNEL`.
 
 ## Project Shape
 
-Blackjack Party is a browser-based React/Vite game. The current playable flow lives primarily in `src/App.tsx`, with supporting UI components in `src/components/` and game logic in `src/lib/`.
+The React app and Node room service use the same table transitions in `src/lib/table.ts`. The Node process owns online room state, and local games stay in the browser.
 
 For implementation notes, see [docs/architecture.md](./docs/architecture.md). For release tracking, see [docs/release-readiness.md](./docs/release-readiness.md).
 
 ## Known Limitations
 
-- Requires the Spark runtime and Spark KV APIs for online room state.
-- Spark hosting, publish, and visibility settings are operator steps and should be verified before announcing a public app URL.
-- Multiplayer conflict handling is intentionally described conservatively until hardened.
-- The pure blackjack engine in `src/lib/engine.ts` is present but not yet the main runtime path.
-- The package is marked `private: true`; release readiness currently means GitHub repository and Spark app readiness, not npm publishing.
+- Online rooms live in one server process and expire when the host disconnects for two minutes. A server restart closes all rooms.
+- Room codes let guests claim open seats. Use HTTPS with the Node server for shared hosting.
+- The deferred shoe-based engine in `src/lib/engine.ts` has its own unit tests. Playable local and online games use the same table reducer.
 
 ## Contributing
 

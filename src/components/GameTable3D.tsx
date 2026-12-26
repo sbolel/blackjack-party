@@ -1,8 +1,7 @@
-import { AppPlayer, Card } from '@/lib/types'
-import { getCardSymbol, getCardColor, calculateHandValues } from '@/lib/gameLogic'
+import type { AppPlayer, Card } from '@/lib/types'
+import { getCardSymbol, getCardColor } from '@/lib/gameLogic'
 import { Badge } from './ui/badge'
-import { motion, AnimatePresence } from 'framer-motion'
-import { useState, useEffect } from 'react'
+import { HandValue } from './HandValue'
 
 interface GameTable3DProps {
   players: AppPlayer[]
@@ -11,108 +10,17 @@ interface GameTable3DProps {
   currentPlayerId?: string
 }
 
-function Sparkle({ delay }: { delay: number }) {
-  const angle = Math.random() * 360
-  const distance = 30 + Math.random() * 30
-  const duration = 0.6 + Math.random() * 0.4
+const cardSize = 'w-10 h-14 sm:w-14 sm:h-20 shrink-0 rounded-md border-2 shadow-lg'
+const spokenRanks: Record<string, string> = { A: 'Ace', J: 'Jack', Q: 'Queen', K: 'King' }
 
-  return (
-    <motion.div
-      className="absolute w-1.5 h-1.5 rounded-full bg-gold"
-      initial={{ 
-        opacity: 1, 
-        scale: 0,
-        x: 0,
-        y: 0,
-      }}
-      animate={{
-        opacity: 0,
-        scale: [0, 1, 0.5],
-        x: Math.cos(angle * Math.PI / 180) * distance,
-        y: Math.sin(angle * Math.PI / 180) * distance,
-      }}
-      transition={{
-        duration,
-        delay,
-        ease: 'easeOut'
-      }}
-      style={{
-        boxShadow: '0 0 6px var(--gold)'
-      }}
-    />
-  )
-}
-
-interface HandValueDisplayProps {
-  hand: Card[]
-  revealed?: boolean
-}
-
-function HandValueDisplay({ hand, revealed = true }: HandValueDisplayProps) {
-  const [showSparkles, setShowSparkles] = useState(false)
-  const [previousValue, setPreviousValue] = useState<number | null>(null)
-
-  const { low, high, hasAce } = calculateHandValues(hand)
-  const displayValue = low
-  const isBlackjack = low === 21
-
-  useEffect(() => {
-    if (isBlackjack && previousValue !== 21 && previousValue !== null) {
-      setShowSparkles(true)
-      const timer = setTimeout(() => setShowSparkles(false), 1000)
-      return () => clearTimeout(timer)
-    }
-    setPreviousValue(displayValue)
-  }, [isBlackjack, displayValue, previousValue])
-
-  if (!revealed || hand.length === 0) return null
-
-  const getValueColor = (value: number) => {
-    if (value > 21) return 'text-red-500'
-    if (value === 21) return 'text-green-400'
-    return 'text-white'
-  }
-
-  return (
-    <div className="relative mt-2 text-sm font-bold">
-      {hasAce && high !== low ? (
-        <div className="flex items-center gap-1">
-          <span className={getValueColor(low)}>{low}</span>
-          <span className="text-white/50">/</span>
-          <span className={getValueColor(high)}>{high}</span>
-        </div>
-      ) : (
-        <span className={getValueColor(displayValue)}>{displayValue}</span>
-      )}
-      
-      <AnimatePresence>
-        {showSparkles && (
-          <div className="absolute inset-0 pointer-events-none">
-            {Array.from({ length: 10 }).map((_, i) => (
-              <Sparkle key={i} delay={i * 0.03} />
-            ))}
-          </div>
-        )}
-      </AnimatePresence>
-    </div>
-  )
-}
-
-function PlayingCard({ card, faceUp, delay = 0 }: { card: Card; faceUp: boolean; delay?: number }) {
-  if (!faceUp) {
+function PlayingCard({ card, delay }: { card?: Card; delay: number }) {
+  if (!card) {
     return (
-      <motion.div
-        initial={{ rotateY: 180, scale: 0.8 }}
-        animate={{ rotateY: 0, scale: 1 }}
-        transition={{ duration: 0.4, delay }}
-        className="w-16 h-24 rounded-lg bg-gradient-to-br from-blue-700 to-blue-900 border-2 border-gold flex items-center justify-center shadow-2xl"
-        style={{
-          transformStyle: 'preserve-3d',
-          boxShadow: '0 10px 30px rgba(0,0,0,0.5), 0 0 20px rgba(212,175,55,0.3)'
-        }}
-      >
-        <div className="text-gold text-xl font-bold">♠♥♣♦</div>
-      </motion.div>
+      <li>
+        <div role="img" aria-label="Face-down card" className={`${cardSize} bg-blue-900 border-gold flex items-center justify-center`}>
+          <span aria-hidden className="text-gold text-xs sm:text-sm font-bold">♠♥♣♦</span>
+        </div>
+      </li>
     )
   }
 
@@ -120,191 +28,74 @@ function PlayingCard({ card, faceUp, delay = 0 }: { card: Card; faceUp: boolean;
   const color = getCardColor(card.suit)
 
   return (
-    <motion.div
-      initial={{ rotateY: 180, scale: 0.8, y: -50 }}
-      animate={{ rotateY: 0, scale: 1, y: 0 }}
-      transition={{ duration: 0.5, delay }}
-      className="w-16 h-24 rounded-lg bg-white border-2 border-gray-300 flex flex-col p-2"
-      style={{
-        transformStyle: 'preserve-3d',
-        boxShadow: '0 10px 30px rgba(0,0,0,0.4), 0 2px 8px rgba(0,0,0,0.2)'
-      }}
-    >
-      <div className="flex flex-col items-start">
-        <span className="text-xs font-bold" style={{ color }}>
-          {card.rank}
-        </span>
-        <span className="text-lg" style={{ color }}>
-          {symbol}
-        </span>
+    <li>
+      <div
+        role="img"
+        aria-label={`${spokenRanks[card.rank] ?? card.rank} of ${card.suit}`}
+        className={`${cardSize} bg-white border-gray-300 flex flex-col items-start p-1 font-bold motion-safe:animate-[deal-card_300ms_ease-out_both]`}
+        style={{ color, animationDelay: `${delay}s` }}
+      >
+        <span aria-hidden className="text-xs sm:text-sm leading-none">{card.rank}</span>
+        <span aria-hidden className="self-center m-auto text-xl sm:text-3xl leading-none">{symbol}</span>
       </div>
-      <div className="flex-1 flex items-center justify-center">
-        <span className="text-3xl" style={{ color }}>
-          {symbol}
-        </span>
-      </div>
-      <div className="flex flex-col items-end rotate-180">
-        <span className="text-xs font-bold" style={{ color }}>
-          {card.rank}
-        </span>
-        <span className="text-lg" style={{ color }}>
-          {symbol}
-        </span>
-      </div>
-    </motion.div>
+    </li>
+  )
+}
+
+function TableHand({ cards, concealed = false }: { cards: Card[]; concealed?: boolean }) {
+  if (cards.length === 0) return null
+  const visibleCards = concealed ? cards.slice(0, 1) : cards
+
+  return (
+    <>
+      <ul className="flex flex-wrap items-center justify-center gap-1 sm:gap-2" aria-label="Cards">
+        {visibleCards.map((card, index) => (
+          <PlayingCard key={`${card.id}-${index}`} card={card} delay={Math.min(index * 0.08, 0.25)} />
+        ))}
+        {concealed && <PlayingCard delay={0} />}
+      </ul>
+      {!concealed && <HandValue hand={cards} className="text-white" />}
+    </>
   )
 }
 
 export function GameTable3D({ players, dealerHand, dealerRevealed, currentPlayerId }: GameTable3DProps) {
-  const isValidCard = (card: unknown): card is Card => {
-    if (!card || typeof card !== 'object') return false
-
-    const candidate = card as Partial<Card>
-    return !!(candidate.id && candidate.suit && candidate.rank)
-  }
-
-  const validDealerHand = Array.isArray(dealerHand) ? dealerHand.filter(isValidCard) : []
-
-  const getPlayerPosition = (index: number, total: number) => {
-    if (total === 1) return { bottom: '10%', left: '50%', transform: 'translateX(-50%)' }
-    if (total === 2) {
-      return index === 0 
-        ? { bottom: '10%', left: '25%', transform: 'translateX(-50%)' }
-        : { bottom: '10%', left: '75%', transform: 'translateX(-50%)' }
-    }
-    if (total === 3) {
-      const positions = [
-        { bottom: '10%', left: '20%', transform: 'translateX(-50%)' },
-        { bottom: '10%', left: '50%', transform: 'translateX(-50%)' },
-        { bottom: '10%', left: '80%', transform: 'translateX(-50%)' }
-      ]
-      return positions[index]
-    }
-    const positions = [
-      { bottom: '10%', left: '15%', transform: 'translateX(-50%)' },
-      { bottom: '10%', left: '38%', transform: 'translateX(-50%)' },
-      { bottom: '10%', left: '62%', transform: 'translateX(-50%)' },
-      { bottom: '10%', left: '85%', transform: 'translateX(-50%)' }
-    ]
-    return positions[index]
-  }
-
   return (
-    <div 
-      className="w-full h-full relative overflow-hidden rounded-lg"
-      style={{
-        perspective: '1200px',
-        perspectiveOrigin: '50% 30%'
-      }}
-    >
+    <section aria-label="Blackjack table" className="relative isolate min-w-0 h-full rounded-lg p-3 sm:p-6 bg-green-950 text-white">
       <div
-        className="w-full h-full absolute inset-0"
-        style={{
-          transform: 'rotateX(25deg)',
-          transformStyle: 'preserve-3d'
-        }}
-      >
-        <div className="w-full h-full relative bg-gradient-to-br from-green-800 via-green-900 to-green-950 rounded-lg shadow-2xl">
-          <div 
-            className="absolute inset-0 opacity-20"
-            style={{
-              backgroundImage: `
-                repeating-linear-gradient(45deg, transparent, transparent 35px, rgba(255,255,255,0.03) 35px, rgba(255,255,255,0.03) 70px),
-                repeating-linear-gradient(-45deg, transparent, transparent 35px, rgba(0,0,0,0.05) 35px, rgba(0,0,0,0.05) 70px)
-              `
-            }}
-          />
+        aria-hidden
+        className="absolute inset-0 -z-10 rounded-lg bg-gradient-to-br from-green-800 via-green-900 to-green-950"
+      />
+      <div aria-hidden className="pointer-events-none absolute top-1/2 left-1/2 -translate-1/2 -z-10 w-[65%] h-[44%] rounded-[50%] border-4 border-gold/30 [transform:perspective(600px)_rotateX(38deg)]" />
 
-          <div 
-            className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[400px] h-[200px] rounded-full border-4 border-gold/30"
-            style={{
-              boxShadow: 'inset 0 0 40px rgba(212,175,55,0.1)'
-            }}
-          />
+      <div className="flex flex-col justify-center gap-4 sm:gap-8 h-full">
+        <section aria-label="Dealer" className="flex flex-col items-center gap-2 p-2">
+          <Badge variant="secondary" className="shadow-lg">DEALER</Badge>
+          <TableHand cards={dealerHand} concealed={!dealerRevealed} />
+        </section>
 
-          <div className="absolute top-[20%] left-1/2 -translate-x-1/2 flex flex-col items-center gap-4">
-            <Badge 
-              variant="secondary" 
-              className="text-xs px-3 py-1 shadow-lg"
-              style={{
-                transform: 'rotateX(-25deg)',
-                transformStyle: 'preserve-3d'
-              }}
-            >
-              DEALER
-            </Badge>
-            <div className="flex flex-col items-center gap-1" style={{ transform: 'rotateX(-10deg)', transformStyle: 'preserve-3d' }}>
-              <div className="flex gap-2">
-                {validDealerHand.map((card, index) => (
-                  <PlayingCard
-                    key={`dealer-${card.id}-${index}`}
-                    card={card}
-                    faceUp={dealerRevealed || index === 0}
-                    delay={index * 0.15}
-                  />
-                ))}
-              </div>
-              <HandValueDisplay hand={validDealerHand} revealed={dealerRevealed} />
-            </div>
-          </div>
-
-          {players.map((player, index) => {
-            if (!player || !player.id) return null
+        <div className="grid grid-cols-1 min-[360px]:grid-cols-2 lg:grid-cols-4 gap-2 sm:gap-4">
+          {players.map(player => {
             const isCurrentPlayer = player.id === currentPlayerId
-            const validPlayerHand = player.hand.filter(isValidCard)
-            const position = getPlayerPosition(index, players.length)
 
             return (
-              <motion.div
-                key={`player-${player.id}`}
-                className="absolute"
-                style={{
-                  ...position,
-                  transformStyle: 'preserve-3d'
-                }}
-                initial={{ opacity: 0, y: 20 }}
-                animate={{ opacity: 1, y: 0 }}
-                transition={{ duration: 0.5, delay: index * 0.1 }}
+              <section
+                key={player.id}
+                aria-label={player.name}
+                aria-current={isCurrentPlayer ? 'true' : undefined}
+                className={`flex min-w-0 flex-col items-center gap-2 rounded-lg border p-2 sm:p-3 ${
+                  isCurrentPlayer ? 'bg-gold/25 border-gold shadow-lg' : 'bg-black/25 border-white/30'
+                }`}
               >
-                <div
-                  className={`flex flex-col items-center gap-3 p-4 rounded-lg backdrop-blur-sm transition-all ${
-                    isCurrentPlayer
-                      ? 'bg-gold/30 border-2 border-gold shadow-2xl'
-                      : 'bg-black/20 border border-white/20'
-                  }`}
-                  style={{
-                    transform: 'rotateX(-15deg)',
-                    transformStyle: 'preserve-3d',
-                    boxShadow: isCurrentPlayer 
-                      ? '0 15px 40px rgba(212,175,55,0.5), 0 0 30px rgba(212,175,55,0.3)'
-                      : '0 10px 25px rgba(0,0,0,0.3)'
-                  }}
-                >
-                  <Badge 
-                    variant={isCurrentPlayer ? 'default' : 'outline'} 
-                    className="text-xs whitespace-nowrap shadow-md"
-                  >
-                    {player.name}
-                  </Badge>
-                  <div className="flex gap-2">
-                    {validPlayerHand.map((card, cardIndex) => (
-                      <PlayingCard
-                        key={`player-${player.id}-${card.id}-${cardIndex}`}
-                        card={card}
-                        faceUp
-                        delay={cardIndex * 0.1}
-                      />
-                    ))}
-                  </div>
-                  {validPlayerHand.length > 0 && (
-                    <HandValueDisplay hand={validPlayerHand} revealed />
-                  )}
-                </div>
-              </motion.div>
+                <Badge variant={isCurrentPlayer ? 'default' : 'outline'} className="max-w-full shadow-md">
+                  <span className="truncate">{player.name}</span>
+                </Badge>
+                <TableHand cards={player.hand} />
+              </section>
             )
           })}
         </div>
       </div>
-    </div>
+    </section>
   )
 }

@@ -1,684 +1,295 @@
-import { useState, useCallback, useEffect } from 'react'
-import { useKV } from '@github/spark/hooks'
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
+import { ChartLine, SignOut, WifiHigh } from '@phosphor-icons/react'
+import { toast } from 'sonner'
 import { GameTable3D } from './components/GameTable3D'
 import { PlayerCard } from './components/PlayerCard'
 import { GameControls } from './components/GameControls'
 import { GameSetup } from './components/GameSetup'
 import { LobbyWaiting } from './components/LobbyWaiting'
-import { AnalyticsDashboard } from './components/AnalyticsDashboard'
 import { Button } from './components/ui/button'
 import { Badge } from './components/ui/badge'
-import { Dialog, DialogContent, DialogHeader, DialogTitle } from './components/ui/dialog'
-import { AppGameState, AppPlayer, Player, BetHistoryEntry } from './lib/types'
-import { 
-  createDeck, 
-  createPlayer, 
-  calculateHandValue, 
-  isBust, 
-  isBlackjack,
-  shouldDealerHit,
-  determineWinner,
-  calculatePayout,
-  generateRoomId,
-  generatePlayerId
-} from './lib/gameLogic'
-import { SignOut, WifiHigh, ChartLine } from '@phosphor-icons/react'
-import { toast } from 'sonner'
-import { useGameSync } from './hooks/useGameSync'
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from './components/ui/dialog'
+import { createRoom, joinRoom, RoomRequestError, useGameSync } from './hooks/useGameSync'
+import type { RoomConnection } from './hooks/useGameSync'
+import { readStored, writeStored } from './lib/browserStorage'
+import { createPlayer, generateRoomId } from './lib/gameLogic'
+import { advanceTable, createTable, TableActionError } from './lib/table'
+import type { TableAction } from './lib/table'
+import type { CreateRoomRequest, RoomActionType, RoomSession, RoomSessionResponse } from './lib/roomProtocol'
+import type { AppGameState, BetHistoryEntry } from './lib/types'
 
-type AppPhase = 'setup' | 'lobby' | 'game' | 'analytics'
+const AnalyticsDashboard = lazy(async () => {
+  const { AnalyticsDashboard } = await import('./components/AnalyticsDashboard')
+  return { default: AnalyticsDashboard }
+})
 
-type InitialAppGameConfig = {
-  roomId: string
-  players: AppPlayer[]
-  phase: AppGameState['phase']
-  maxPlayers: number
-  isOnline: boolean
+const LOCAL_TABLE_KEY = 'blackjack:local-table:v1'
+const LOCAL_HISTORY_KEY = 'blackjack:local-history:v1'
+const ROOM_SESSION_KEY = 'blackjack:room-session:v1'
+
+interface LocalTable {
+  game: AppGameState
+  drafts: Record<string, number>
+}
+
+interface LocalSettings {
+  numPlayers: number
+  playerNames: string[]
   startingChips: number
   minBet: number
 }
 
-const createAppPlayer = (name: string, chips: number): AppPlayer => ({
-  ...createPlayer(name, chips),
-  hand: []
-})
+function restoreLocalTable() {
+  const saved = readStored<LocalTable>('sessionStorage', LOCAL_TABLE_KEY)
+  if (saved?.game?.isOnline === false && Array.isArray(saved.game.players) && Array.isArray(saved.game.deck) && saved.drafts) {
+    return saved
+  }
+  return null
+}
 
-const createInitialAppGame = (config: InitialAppGameConfig): AppGameState => ({
-  roomId: config.roomId,
-  players: config.players,
-  deck: createDeck(),
-  currentPlayerIndex: 0,
-  phase: config.phase,
-  dealerHand: [],
-  dealerRevealed: false,
-  roundNumber: 1,
-  maxPlayers: config.maxPlayers,
-  isOnline: config.isOnline,
-  startingChips: config.startingChips,
-  minBet: config.minBet
-})
+function restoreRoomSession() {
+  const session = readStored<RoomSession>('sessionStorage', ROOM_SESSION_KEY)
+  return typeof session?.roomId === 'string' && typeof session.token === 'string' && session.token ? session : null
+}
 
-const withLastUpdate = (state: AppGameState): AppGameState => ({
-  ...state,
-  lastUpdate: Date.now()
-})
+function restoreHistory() {
+  const history = readStored<BetHistoryEntry[]>('localStorage', LOCAL_HISTORY_KEY)
+  return Array.isArray(history) ? history : []
+}
 
-const canJoinRound = (player: AppPlayer) => player.status !== 'lost'
-const isPlayablePlayer = (player: AppPlayer) => player.status === 'playing'
-const hasPlacedBet = (player: AppPlayer) => player.currentBet > 0
-const needsBet = (player: AppPlayer) => canJoinRound(player) && !hasPlacedBet(player)
-
-const findNextIndex = (
-  players: AppPlayer[],
-  currentIndex: number,
-  predicate: (player: AppPlayer) => boolean
-) => players.findIndex((player, index) => index > currentIndex && predicate(player))
+function failureMessage(error: unknown, fallback: string) {
+  return error instanceof RoomRequestError || error instanceof TableActionError ? error.message : fallback
+}
 
 function App() {
-  const [appPhase, setAppPhase] = useState<AppPhase>('setup')
-  const [gameState, setGameState] = useKV<AppGameState | null>('blackjack-game', null)
-  const [currentPlayerId, setCurrentPlayerId] = useKV<string>('current-player-id', '')
-  const [, setBetHistory] = useKV<BetHistoryEntry[]>('bet-history', [])
-  const [roomName, setRoomName] = useState('')
-  const [isHost, setIsHost] = useState(false)
-  
-  const isOnlineMode = gameState?.isOnline || false
-  
-  const { publishState: publishAppState } = useGameSync<AppGameState>({
-    roomId: gameState?.roomId || '',
-    playerId: currentPlayerId || '',
-    onStateUpdate: (newState) => {
-      if (isOnlineMode && gameState?.roomId === newState.roomId) {
-        setGameState(newState)
-      }
-    },
-    enabled: isOnlineMode
-  })
+  const [localTable, setLocalTable] = useState(restoreLocalTable)
+  const localTableRef = useRef(localTable)
+  const [localHistory, setLocalHistory] = useState(restoreHistory)
+  const localHistoryRef = useRef(localHistory)
+  const [session, setSession] = useState<RoomConnection | null>(restoreRoomSession)
+  const [analyticsPlayer, setAnalyticsPlayer] = useState<string | null>(null)
+  const [onlineDraft, setOnlineDraft] = useState<{ roomId: string; round: number; amount: number }>()
+  const [setupPending, setSetupPending] = useState(false)
+  const setupRequest = useRef(false)
+  const [setupError, setSetupError] = useState<string>()
 
-  const startLocalGame = useCallback((config: {
-    numPlayers: number
-    playerNames: string[]
-    startingChips: number
-    minBet: number
-  }) => {
-    const players = config.playerNames.map(name =>
-      createAppPlayer(name, config.startingChips)
-    )
-    
-    const newGame = createInitialAppGame({
-      roomId: generateRoomId(),
-      players,
-      phase: 'betting',
-      maxPlayers: config.numPlayers,
-      isOnline: false,
-      startingChips: config.startingChips,
-      minBet: config.minBet
-    })
-    
-    setGameState(newGame)
-    setCurrentPlayerId(players[0].id)
-    setAppPhase('game')
-    toast.success('Local game started! Place your bets.')
-  }, [setGameState, setCurrentPlayerId])
+  const clearRoom = useCallback((message?: string) => {
+    writeStored('sessionStorage', ROOM_SESSION_KEY, null)
+    setSession(null)
+    setAnalyticsPlayer(null)
+    setOnlineDraft(undefined)
+    setSetupError(message)
+  }, [])
+  const { room, connectionError, pending, sendAction, leave } = useGameSync(session, clearRoom)
 
-  const createOnlineRoom = useCallback(async (config: {
-    roomName: string
-    maxPlayers: number
-    startingChips: number
-    minBet: number
-  }) => {
-    const roomId = generateRoomId()
-    const playerId = generatePlayerId()
-    const user = await spark.user()
-    const playerName = user.login || 'Host'
-    
-    const player = createAppPlayer(playerName, config.startingChips)
-    player.id = playerId
-    
-    const newGame = createInitialAppGame({
-      roomId,
-      players: [player],
-      phase: 'lobby',
-      maxPlayers: config.maxPlayers,
-      isOnline: true,
-      startingChips: config.startingChips,
-      minBet: config.minBet
-    })
-    
-    await spark.kv.set(`game-room-${roomId}`, withLastUpdate(newGame))
-    await spark.kv.set(`room-meta-${roomId}`, {
-      roomName: config.roomName,
-      createdAt: Date.now()
-    })
-    
-    setGameState(newGame)
-    setCurrentPlayerId(playerId)
-    setRoomName(config.roomName)
-    setIsHost(true)
-    setAppPhase('lobby')
-    toast.success(`Room created! Code: ${roomId}`)
-  }, [setGameState, setCurrentPlayerId])
+  const updateLocalTable = useCallback((table: LocalTable | null) => {
+    localTableRef.current = table
+    writeStored('sessionStorage', LOCAL_TABLE_KEY, table)
+    setLocalTable(table)
+  }, [])
 
-  const joinOnlineRoom = useCallback(async (roomId: string, playerName: string) => {
+  const localAction = useCallback((action: TableAction, actorId?: string) => {
+    const current = localTableRef.current
+    if (!current) return
+
     try {
-      const existingGame = await spark.kv.get<AppGameState>(`game-room-${roomId}`)
-      
-      if (!existingGame) {
-        toast.error('Room not found')
-        return
+      const { game, entries } = advanceTable(current.game, action, actorId)
+      if (entries.length) {
+        const entriesById = [...localHistoryRef.current, ...restoreHistory(), ...entries].map((entry) => [entry.id, entry] as const)
+        const history = [...new Map(entriesById).values()]
+        localHistoryRef.current = history
+        writeStored('localStorage', LOCAL_HISTORY_KEY, history)
+        setLocalHistory(history)
       }
-      
-      if (existingGame.phase !== 'lobby') {
-        toast.error('Game already in progress')
-        return
-      }
-      
-      if (existingGame.players.length >= existingGame.maxPlayers) {
-        toast.error('Room is full')
-        return
-      }
-      
-      const playerId = generatePlayerId()
-      const newPlayer = createAppPlayer(playerName, existingGame.startingChips)
-      newPlayer.id = playerId
-      
-      const updatedGame: AppGameState = {
-        ...existingGame,
-        players: [...existingGame.players, newPlayer]
-      }
-      
-      await spark.kv.set(`game-room-${roomId}`, withLastUpdate(updatedGame))
-      
-      const roomMeta = await spark.kv.get<{ roomName: string }>(`room-meta-${roomId}`)
-      
-      setGameState(updatedGame)
-      setCurrentPlayerId(playerId)
-      setRoomName(roomMeta?.roomName || 'Game Room')
-      setIsHost(false)
-      setAppPhase('lobby')
-      toast.success('Joined room successfully!')
+      const drafts = action.type === 'bet' && actorId
+        ? { ...current.drafts, [actorId]: action.amount }
+        : current.drafts
+      updateLocalTable({ game, drafts })
     } catch (error) {
-      toast.error('Failed to join room')
-      console.error(error)
+      toast.error(failureMessage(error, 'Unable to update the table.'))
     }
-  }, [setGameState, setCurrentPlayerId])
+  }, [updateLocalTable])
 
-  const startOnlineGame = useCallback(async () => {
-    if (!gameState || !isHost) return
-    
-    const updatedGame: AppGameState = {
-      ...gameState,
-      phase: 'betting',
-      currentPlayerIndex: 0
-    }
-    
-    setGameState(updatedGame)
-    await publishAppState(updatedGame)
-    setAppPhase('game')
-    toast.success('Game started! Place your bets.')
-  }, [gameState, isHost, setGameState, publishAppState])
-
-  const leaveGame = useCallback(async () => {
-    if (gameState?.isOnline && gameState.roomId) {
-      await spark.kv.delete(`player-status-${gameState.roomId}-${currentPlayerId}`)
-      
-      if (isHost) {
-        await spark.kv.delete(`game-room-${gameState.roomId}`)
-        await spark.kv.delete(`room-meta-${gameState.roomId}`)
-      }
-    }
-    
-    setGameState(null)
-    setCurrentPlayerId('')
-    setAppPhase('setup')
-    setIsHost(false)
-    setRoomName('')
-    toast.info('Left the game')
-  }, [gameState, currentPlayerId, isHost, setGameState, setCurrentPlayerId])
-
-  const handleBet = useCallback((amount: number) => {
-    if (!gameState) return
-
-    setGameState((current) => {
-      if (!current) return null
-      if (current.phase !== 'betting') return current
-
-      const activePlayer = current.players[current.currentPlayerIndex]
-      if (!activePlayer || activePlayer.id !== currentPlayerId || !needsBet(activePlayer)) {
-        return current
-      }
-      
-      const updatedPlayers = current.players.map(p => {
-        if (p.id === currentPlayerId && p.currentBet === 0) {
-          const bet = Math.min(amount, p.chips)
-          return {
-            ...p,
-            currentBet: bet,
-            chips: p.chips - bet
-          }
-        }
-        return p
-      })
-
-      const activeRoundPlayers = updatedPlayers.filter(canJoinRound)
-      const allBetsPlaced = activeRoundPlayers.length > 0 && activeRoundPlayers.every(hasPlacedBet)
-      const nextPlayerIndex = findNextIndex(updatedPlayers, current.currentPlayerIndex, needsBet)
-      
-      const newState = { 
-        ...current, 
-        players: updatedPlayers, 
-        currentPlayerIndex: allBetsPlaced || nextPlayerIndex === -1 ? current.currentPlayerIndex : nextPlayerIndex,
-        phase: allBetsPlaced ? ('dealing' as const) : current.phase
-      }
-      
-      if (current.isOnline) {
-        publishAppState(newState)
-      }
-      
-      if (!allBetsPlaced && nextPlayerIndex !== -1) {
-        if (!current.isOnline) {
-          setCurrentPlayerId(updatedPlayers[nextPlayerIndex].id)
-        }
-      }
-
-      return newState
-    })
-  }, [gameState, currentPlayerId, setGameState, publishAppState, setCurrentPlayerId])
-
-  const dealInitialCards = useCallback(() => {
-    setGameState((current) => {
-      if (!current || current.phase !== 'dealing') return current || null
-      if (current.isOnline && !isHost) return current
-
-      let deck = [...current.deck]
-      const playersInRound = current.players.filter(hasPlacedBet)
-      const cardsNeeded = (playersInRound.length * 2) + 2
-      if (deck.length < cardsNeeded) {
-        deck = createDeck()
-      }
-
-      const updatedPlayers = current.players.map(p => {
-        if (!hasPlacedBet(p)) {
-          return {
-            ...p,
-            hand: []
-          }
-        }
-
-        const card1 = deck.pop()!
-        const card2 = deck.pop()!
-        return {
-          ...p,
-          hand: [card1, card2],
-          status: isBlackjack([card1, card2]) ? ('blackjack' as const) : ('playing' as const)
-        }
-      })
-
-      const dealerCard1 = deck.pop()!
-      const dealerCard2 = deck.pop()!
-      const dealerHand = [dealerCard1, dealerCard2]
-
-      const firstPlayableIndex = updatedPlayers.findIndex(isPlayablePlayer)
-      const nextPlayerIndex = firstPlayableIndex === -1 ? 0 : firstPlayableIndex
-      if (!current.isOnline) {
-        setCurrentPlayerId(updatedPlayers[nextPlayerIndex]?.id || '')
-      }
-
-      const newState = {
-        ...current,
-        players: updatedPlayers,
-        deck,
-        dealerHand,
-        phase: firstPlayableIndex === -1 ? ('dealer-turn' as const) : ('playing' as const),
-        currentPlayerIndex: nextPlayerIndex
-      }
-      
-      if (current.isOnline) {
-        publishAppState(newState)
-      }
-
-      return newState
-    })
-  }, [isHost, setGameState, publishAppState, setCurrentPlayerId])
-
+  const localPhase = localTable?.game.phase
+  const localRoomId = localTable?.game.roomId
+  const localRound = localTable?.game.roundNumber
   useEffect(() => {
-    if (gameState?.phase !== 'dealing') return
-    if (gameState.isOnline && !isHost) return
+    if (session || (localPhase !== 'dealing' && localPhase !== 'dealer-turn')) return
 
-    const timer = window.setTimeout(() => dealInitialCards(), 500)
+    const timer = window.setTimeout(() => {
+      const current = localTableRef.current?.game
+      if (current?.roomId !== localRoomId || current?.roundNumber !== localRound || current?.phase !== localPhase) return
+
+      localAction({ type: localPhase === 'dealing' ? 'deal' : 'dealer' })
+    }, localPhase === 'dealing' ? 500 : 1200)
+
     return () => window.clearTimeout(timer)
-  }, [gameState?.phase, gameState?.isOnline, isHost, dealInitialCards])
+  }, [localPhase, localRoomId, localRound, session, localAction])
 
-  const handleHit = useCallback(() => {
-    if (!gameState) return
+  function startLocalGame(config: LocalSettings) {
+    if (setupRequest.current) return
 
-    setGameState((current) => {
-      if (!current) return null
-      if (current.phase !== 'playing') return current
-
-      const activePlayer = current.players[current.currentPlayerIndex]
-      if (!activePlayer || activePlayer.id !== currentPlayerId || !isPlayablePlayer(activePlayer)) {
-        return current
-      }
-
-      let deck = [...current.deck]
-      if (deck.length === 0) {
-        deck = createDeck()
-      }
-
-      const newCard = deck.pop()
-      if (!newCard) return current
-      
-      const updatedPlayers = current.players.map(p => {
-        if (p.id === currentPlayerId) {
-          const newHand = [...p.hand, newCard]
-          const bust = isBust(newHand)
-          
-          return {
-            ...p,
-            hand: newHand,
-            status: bust ? ('bust' as const) : p.status
-          }
-        }
-        return p
-      })
-
-      const currentPlayer = updatedPlayers.find(p => p.id === currentPlayerId)
-      if (currentPlayer?.status === 'bust') {
-        toast.error(`${currentPlayer.name} busted!`)
-      }
-
-      const newState = { ...current, players: updatedPlayers, deck }
-      
-      if (current.isOnline) {
-        publishAppState(newState)
-      }
-
-      return newState
-    })
-  }, [gameState, currentPlayerId, setGameState, publishAppState])
-
-  const handleStand = useCallback(() => {
-    if (!gameState) return
-
-    setGameState((current) => {
-      if (!current) return null
-      if (current.phase !== 'playing') return current
-
-      const activePlayer = current.players[current.currentPlayerIndex]
-      if (!activePlayer || activePlayer.id !== currentPlayerId || !isPlayablePlayer(activePlayer)) {
-        return current
-      }
-
-      const updatedPlayers = current.players.map(p => {
-        if (p.id === currentPlayerId) {
-          return { ...p, status: 'standing' as const }
-        }
-        return p
-      })
-
-      const newState = { ...current, players: updatedPlayers }
-      
-      if (current.isOnline) {
-        publishAppState(newState)
-      }
-
-      return newState
-    })
-
-  }, [gameState, currentPlayerId, setGameState, publishAppState])
-
-  const determineResults = useCallback(() => {
-    if (!gameState) return
-
-    setGameState((current) => {
-      if (!current) return null
-
-      const updatedPlayers = current.players.map(p => {
-        if (!hasPlacedBet(p)) {
-          return p
-        }
-
-        if (p.status === 'bust') {
-          return { ...p, status: 'lost' as const }
-        }
-
-        const result = determineWinner(p.hand, current.dealerHand)
-        const payout = calculatePayout(p.currentBet, result, isBlackjack(p.hand))
-        
-        let status: Player['status']
-        if (result === 'win') status = isBlackjack(p.hand) ? 'blackjack' : 'won'
-        else if (result === 'lose') status = 'lost'
-        else status = 'push'
-
-        return {
-          ...p,
-          chips: p.chips + payout,
-          status
-        }
-      })
-
-      const newState = { ...current, players: updatedPlayers, phase: 'results' as const }
-      
-      if (current.isOnline) {
-        publishAppState(newState)
-      }
-
-      const newEntries: BetHistoryEntry[] = current.players.filter(hasPlacedBet).map(p => {
-        const isBustStatus = p.status === 'bust'
-        const result = isBustStatus ? 'lose' : determineWinner(p.hand, current.dealerHand)
-        const payout = calculatePayout(p.currentBet, result, isBlackjack(p.hand))
-        const profit = payout - p.currentBet
-        
-        let betResult: 'won' | 'lost' | 'push' | 'blackjack'
-        if (isBustStatus) betResult = 'lost'
-        else if (result === 'win') betResult = isBlackjack(p.hand) ? 'blackjack' : 'won'
-        else if (result === 'lose') betResult = 'lost'
-        else betResult = 'push'
-
-        return {
-          id: `${current.roomId}-${current.roundNumber}-${p.id}`,
-          playerId: p.id,
-          playerName: p.name,
-          roomId: current.roomId,
-          roundNumber: current.roundNumber,
-          betAmount: p.currentBet,
-          result: betResult,
-          payout,
-          profit,
-          playerHandValue: calculateHandValue(p.hand),
-          dealerHandValue: calculateHandValue(current.dealerHand),
-          timestamp: Date.now(),
-          isBlackjack: isBlackjack(p.hand)
-        }
-      })
-
-      if (newEntries.length > 0) {
-        setBetHistory((history) => [...(history || []), ...newEntries])
-      }
-
-      return newState
-    })
-
-    toast.success('Round complete!')
-  }, [gameState, setGameState, publishAppState, setBetHistory])
-
-  const moveToNextPlayer = useCallback(() => {
-    setGameState((current) => {
-      if (!current || current.phase !== 'playing') return current || null
-      if (current.isOnline && !isHost) return current
-
-      const nextPlayerIndex = findNextIndex(current.players, current.currentPlayerIndex, isPlayablePlayer)
-
-      if (nextPlayerIndex === -1) {
-        const newState = { ...current, phase: 'dealer-turn' as const }
-        if (current.isOnline) publishAppState(newState)
-        return newState
-      }
-
-      if (!current.isOnline) {
-        setCurrentPlayerId(current.players[nextPlayerIndex].id)
-      }
-      const newState = { ...current, currentPlayerIndex: nextPlayerIndex }
-      if (current.isOnline) publishAppState(newState)
-      return newState
-    })
-  }, [isHost, setGameState, publishAppState, setCurrentPlayerId])
-
-  useEffect(() => {
-    if (gameState?.phase !== 'playing') return
-    if (gameState.isOnline && !isHost) return
-
-    const activePlayer = gameState.players[gameState.currentPlayerIndex]
-    if (!activePlayer || isPlayablePlayer(activePlayer)) return
-
-    const delay = activePlayer.status === 'bust' ? 1000 : 500
-    const timer = window.setTimeout(() => moveToNextPlayer(), delay)
-    return () => window.clearTimeout(timer)
-  }, [gameState?.phase, gameState?.isOnline, gameState?.players, gameState?.currentPlayerIndex, isHost, moveToNextPlayer])
-
-  const playDealerTurn = useCallback(() => {
-    setGameState((current) => {
-      if (!current) return null
-      if (current.isOnline && !isHost) return current
-      const newState = { ...current, dealerRevealed: true }
-      if (current.isOnline) publishAppState(newState)
-      return newState
-    })
-
-    setTimeout(() => {
-      setGameState((current) => {
-        if (!current) return null
-
-        const deck = [...current.deck]
-        const dealerHand = [...current.dealerHand]
-
-        while (shouldDealerHit(dealerHand) && deck.length > 0) {
-          const newCard = deck.pop()!
-          dealerHand.push(newCard)
-        }
-
-        const newState = { ...current, dealerHand, deck }
-        if (current.isOnline) publishAppState(newState)
-        return newState
-      })
-
-      setTimeout(() => determineResults(), 1500)
-    }, 1000)
-  }, [isHost, setGameState, publishAppState, determineResults])
-
-  useEffect(() => {
-    if (gameState?.phase !== 'dealer-turn' || gameState.dealerRevealed) return
-    if (gameState.isOnline && !isHost) return
-
-    const timer = window.setTimeout(() => playDealerTurn(), 500)
-    return () => window.clearTimeout(timer)
-  }, [gameState?.phase, gameState?.isOnline, gameState?.dealerRevealed, isHost, playDealerTurn])
-
-  const handleNextRound = useCallback(() => {
-    if (!gameState) return
-
-    const activePlayers = gameState.players.filter(p => p.chips >= gameState.minBet)
-    
-    if (activePlayers.length === 0) {
-      toast.error('Game Over! No players have enough chips.')
-      setGameState((current) => {
-        if (!current) return null
-        const newState = { ...current, phase: 'game-over' as const }
-        if (current.isOnline) publishAppState(newState)
-        return newState
-      })
+    const { playerNames, numPlayers, startingChips, minBet } = config
+    if (playerNames.length !== numPlayers || playerNames.some((name) => !name.trim() || name.trim().length > 15)) {
+      toast.error('Give each seat a name between 1 and 15 characters.')
       return
     }
 
-    setGameState((current) => {
-      if (!current) return null
+    try {
+      const game = createTable({
+        roomId: generateRoomId(),
+        players: playerNames.map((name) => ({ ...createPlayer(name.trim(), startingChips), hand: [] })),
+        phase: 'betting',
+        isOnline: false,
+        maxPlayers: numPlayers,
+        startingChips,
+        minBet,
+      })
+      setSetupError(undefined)
+      updateLocalTable({ game, drafts: {} })
+    } catch (error) {
+      toast.error(failureMessage(error, 'Unable to start the local game.'))
+    }
+  }
 
-      const updatedPlayers = current.players.map(p => ({
-        ...p,
-        hand: [],
-        currentBet: 0,
-        status: (p.chips >= current.minBet ? 'waiting' : 'lost') as Player['status']
-      }))
+  async function openRoom(operation: () => Promise<RoomSessionResponse>) {
+    if (setupRequest.current) return
 
-      const newDeck = current.deck.length < 20 ? createDeck() : current.deck
-      const firstActiveIndex = updatedPlayers.findIndex(canJoinRound)
-      const nextPlayerIndex = firstActiveIndex === -1 ? 0 : firstActiveIndex
+    setupRequest.current = true
+    setSetupPending(true)
+    setSetupError(undefined)
+    try {
+      const { token, room } = await operation()
+      const connection = { token, roomId: room.game.roomId }
+      writeStored('sessionStorage', ROOM_SESSION_KEY, connection)
+      updateLocalTable(null)
+      setSession({ ...connection, initialRoom: room })
+    } catch (error) {
+      setSetupError(failureMessage(error, 'Unable to connect to the room service. Try again.'))
+    } finally {
+      setupRequest.current = false
+      setSetupPending(false)
+    }
+  }
 
-      const newState = {
-        ...current,
-        players: updatedPlayers,
-        deck: newDeck,
-        dealerHand: [],
-        dealerRevealed: false,
-        phase: 'betting' as const,
-        currentPlayerIndex: nextPlayerIndex,
-        roundNumber: current.roundNumber + 1
+  async function roomAction(action: RoomActionType, amount?: number) {
+    try {
+      await sendAction(action, amount)
+    } catch (error) {
+      toast.error(failureMessage(error, 'Unable to send the action. Try again.'))
+    }
+  }
+
+  async function leaveGame() {
+    if (session) {
+      try {
+        if (await leave()) clearRoom()
+      } catch {
+        clearRoom('You left this tab. The room service did not confirm the departure, so the seat will time out.')
       }
-      
-      if (current.isOnline) {
-        publishAppState(newState)
-      }
+      return
+    }
 
-      if (!current.isOnline) {
-        setCurrentPlayerId(updatedPlayers[nextPlayerIndex]?.id || '')
-      }
-      return newState
-    })
+    setAnalyticsPlayer(null)
+    updateLocalTable(null)
+  }
 
-    toast.info('New round! Place your bets.')
-  }, [gameState, setGameState, publishAppState, setCurrentPlayerId])
+  const game = session ? room?.game : localTable?.game
+  if (!game) {
+    if (session) {
+      return (
+        <div className="grid min-h-dvh place-items-center p-6">
+          <div className="space-y-4 text-center">
+            <p role="status">{connectionError ?? 'Reconnecting to your room…'}</p>
+            <Button variant="outline" onClick={() => { void leaveGame() }} disabled={pending}>Return to Menu</Button>
+          </div>
+        </div>
+      )
+    }
 
-  if (appPhase === 'setup') {
     return (
       <GameSetup
         onStartLocal={startLocalGame}
-        onCreateOnline={createOnlineRoom}
-        onJoinOnline={joinOnlineRoom}
+        onCreateOnline={(config: CreateRoomRequest) => { void openRoom(() => createRoom(config)) }}
+        onJoinOnline={(roomId, playerName) => { void openRoom(() => joinRoom(roomId, { playerName })) }}
+        isOnlinePending={setupPending}
+        onlineError={setupError}
       />
     )
   }
 
-  if (appPhase === 'analytics') {
+  if (room && game.phase === 'lobby') {
     return (
-      <AnalyticsDashboard
-        currentPlayerId={currentPlayerId || ''}
-        onClose={() => setAppPhase('game')}
-      />
+      <>
+        {connectionError && <p role="status" className="p-2 text-center text-sm">{connectionError}</p>}
+        <LobbyWaiting
+          roomId={game.roomId}
+          roomName={room.roomName}
+          players={game.players.filter((player) => !player.inactive)}
+          maxPlayers={game.maxPlayers}
+          isHost={room.isHost}
+          pending={pending}
+          onStartGame={() => { void roomAction('start') }}
+          onLeave={() => { void leaveGame() }}
+        />
+      </>
     )
   }
 
-  if (appPhase === 'lobby' && gameState) {
+  if (analyticsPlayer) {
     return (
-      <LobbyWaiting
-        roomId={gameState.roomId}
-        roomName={roomName}
-        players={gameState.players}
-        maxPlayers={gameState.maxPlayers}
-        isHost={isHost}
-        onStartGame={startOnlineGame}
-        onLeave={leaveGame}
-      />
+      <Suspense fallback={<p role="status" className="p-6 text-center">Loading analytics…</p>}>
+        <AnalyticsDashboard
+          history={session ? room?.history ?? [] : localHistory}
+          currentPlayerId={analyticsPlayer}
+          onClose={() => setAnalyticsPlayer(null)}
+        />
+      </Suspense>
     )
   }
 
-  if (!gameState) {
-    return <div className="min-h-screen bg-background flex items-center justify-center">Loading...</div>
+  const activePlayer = game.players[game.currentPlayerIndex]
+  const currentPlayer = session ? game.players.find((player) => player.id === room?.playerId) : activePlayer
+  const isActivePlayer = !!currentPlayer && currentPlayer.id === activePlayer?.id && !currentPlayer.inactive
+  const canPlay = isActivePlayer && currentPlayer?.status === 'playing'
+  const activeDraft = onlineDraft?.roomId === game.roomId && onlineDraft.round === game.roundNumber
+    ? onlineDraft.amount
+    : undefined
+  const draft = session ? activeDraft : localTable?.drafts[currentPlayer?.id ?? '']
+  const betAmount = Math.max(game.minBet, Math.min(currentPlayer?.chips ?? game.minBet, draft ?? game.minBet))
+
+  const changeBetAmount = (amount: number) => {
+    if (!currentPlayer || !isActivePlayer) return
+
+    if (session) {
+      setOnlineDraft({ roomId: game.roomId, round: game.roundNumber, amount })
+      return
+    }
+
+    const current = localTableRef.current
+    if (!current || current.game.players[current.game.currentPlayerIndex]?.id !== currentPlayer.id) return
+
+    updateLocalTable({ ...current, drafts: { ...current.drafts, [currentPlayer.id]: amount } })
   }
 
-  const currentPlayer = gameState.players.find(p => p.id === currentPlayerId)
-  const isActivePlayer = gameState.players[gameState.currentPlayerIndex]?.id === currentPlayerId
+  function play(action: RoomActionType, amount?: number) {
+    if (session) {
+      void roomAction(action, amount)
+    } else if (action !== 'start') {
+      localAction(action === 'bet' ? { type: action, amount: amount ?? betAmount } : { type: action }, currentPlayer?.id)
+    }
+  }
 
   return (
-    <div className="min-h-screen bg-background">
-      <div className="border-b border-border bg-card">
-        <div className="container mx-auto px-6 py-4 flex items-center justify-between">
+    <div className="min-h-dvh bg-background">
+      <header className="border-b border-border bg-card">
+        <div className="container mx-auto flex flex-wrap items-center justify-between gap-3 px-4 py-4 sm:px-6">
           <div>
             <div className="flex items-center gap-3">
-              <h1 className="text-3xl font-bold" style={{ fontFamily: "'Playfair Display', serif" }}>
+              <h1 className="text-2xl font-bold sm:text-3xl" style={{ fontFamily: "'Playfair Display', serif" }}>
                 Blackjack Party
               </h1>
-              {gameState.isOnline && (
+              {session && (
                 <Badge variant="secondary" className="flex items-center gap-1">
                   <WifiHigh size={14} weight="bold" />
                   Online
@@ -686,81 +297,75 @@ function App() {
               )}
             </div>
             <p className="text-sm text-muted-foreground">
-              Round {gameState.roundNumber} • Room {gameState.roomId}
+              Round {game.roundNumber}{session && ` • Room ${game.roomId}`}
             </p>
           </div>
-          <div className="flex items-center gap-3">
-            <Button variant="outline" onClick={() => setAppPhase('analytics')}>
-              <ChartLine size={18} weight="bold" className="mr-2" />
+          <div className="flex flex-wrap items-center gap-2 sm:gap-3">
+            <Button variant="outline" onClick={() => currentPlayer && setAnalyticsPlayer(currentPlayer.id)} disabled={!currentPlayer}>
+              <ChartLine size={18} weight="bold" />
               Analytics
             </Button>
-            <Button variant="outline" onClick={leaveGame}>
-              <SignOut size={18} weight="bold" className="mr-2" />
+            <Button variant="outline" onClick={() => { void leaveGame() }} disabled={pending}>
+              <SignOut size={18} weight="bold" />
               Leave Game
             </Button>
           </div>
         </div>
-      </div>
+      </header>
 
-      <div className="flex flex-col h-[calc(100vh-73px)]">
-        <div className="flex-1 p-6">
-          <div className="bg-card rounded-lg border border-border overflow-hidden h-full">
-            <GameTable3D
-              players={gameState.players}
-              dealerHand={gameState.dealerHand}
-              dealerRevealed={gameState.dealerRevealed}
-              currentPlayerId={currentPlayerId}
-            />
-          </div>
+      {connectionError && <p role="status" className="p-2 text-center text-sm">{connectionError}</p>}
+
+      <main className="mx-auto max-w-screen-2xl p-3 sm:p-6">
+        {game.roundNotice && <p role="status" className="mb-4 rounded-md border border-border p-3 text-center">{game.roundNotice}</p>}
+        <div className="mb-4 min-h-64 overflow-hidden rounded-lg border border-border bg-card sm:mb-6 sm:min-h-96">
+          <GameTable3D
+            players={game.players}
+            dealerHand={game.dealerHand}
+            dealerRevealed={game.dealerRevealed}
+            currentPlayerId={activePlayer?.id ?? ''}
+          />
         </div>
 
-        <div className="border-t border-border bg-card">
-          <div className="container mx-auto p-4">
-            <div className="flex gap-4 items-start">
-              <div className="flex-1">
-                <div className="flex gap-3 overflow-x-auto pb-2">
-                  {gameState.players.map((player) => (
-                    <div key={player.id} className="flex-shrink-0" style={{ width: '280px' }}>
-                      <PlayerCard
-                        player={player}
-                        isActive={player.id === currentPlayerId}
-                      />
-                    </div>
-                  ))}
-                </div>
-              </div>
-
-              <div className="flex-shrink-0" style={{ width: '320px' }}>
-                {currentPlayer && (
-                  <GameControls
-                    onBet={handleBet}
-                    onHit={handleHit}
-                    onStand={handleStand}
-                    onNextRound={handleNextRound}
-                    phase={gameState.phase}
-                    isActivePlayer={isActivePlayer}
-                    currentBet={currentPlayer.currentBet}
-                    availableChips={currentPlayer.chips}
-                    minBet={gameState.minBet}
-                  />
-                )}
-              </div>
+        <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_20rem]">
+          {currentPlayer && (
+            <div className="min-w-0 lg:col-start-2 lg:row-start-1">
+              <GameControls
+                onBet={(amount) => play('bet', amount)}
+                onHit={() => play('hit')}
+                onStand={() => play('stand')}
+                onNextRound={() => play('next-round')}
+                phase={game.phase}
+                isActivePlayer={isActivePlayer}
+                canPlay={canPlay}
+                canStartNextRound={!session || !!room?.isHost}
+                currentPlayerName={activePlayer?.name ?? ''}
+                currentBet={currentPlayer.currentBet}
+                availableChips={currentPlayer.chips}
+                minBet={game.minBet}
+                betAmount={betAmount}
+                onBetAmountChange={changeBetAmount}
+                pending={pending}
+              />
             </div>
+          )}
+
+          <div className="grid min-w-0 gap-3 sm:grid-cols-2 lg:col-start-1 lg:row-start-1">
+            {game.players.map((player) => (
+              <PlayerCard key={player.id} player={player} isActive={player.id === activePlayer?.id} />
+            ))}
           </div>
         </div>
-      </div>
+      </main>
 
-      <Dialog open={gameState.phase === 'game-over'}>
-        <DialogContent>
+      <Dialog open={game.phase === 'game-over'} onOpenChange={(open) => { if (!open) void leaveGame() }}>
+        <DialogContent onInteractOutside={(event) => event.preventDefault()}>
           <DialogHeader>
             <DialogTitle>Game Over</DialogTitle>
+            <DialogDescription>No players can place the minimum bet.</DialogDescription>
           </DialogHeader>
-          <div className="space-y-4">
-            <p>All players are out of chips!</p>
-            <Button onClick={leaveGame} className="w-full">
-              Return to Menu
-            </Button>
-          </div>
+          <Button onClick={() => { void leaveGame() }} disabled={pending} className="w-full">
+            Return to Menu
+          </Button>
         </DialogContent>
       </Dialog>
     </div>

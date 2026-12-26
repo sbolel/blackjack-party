@@ -1,7 +1,7 @@
 import { defineConfig } from '@playwright/test'
 
 const qaPort = process.env.PORT ?? '3000'
-const qaHost = process.env.HOST ?? 'localhost'
+const qaHost = process.env.HOST ?? '127.0.0.1'
 const baseURL = process.env.PLAYWRIGHT_BASE_URL ?? `http://${qaHost}:${qaPort}`
 
 export default defineConfig({
@@ -23,7 +23,8 @@ export default defineConfig({
         screenshot: 'only-on-failure',
     },
     webServer: {
-        command: `npm run build && npm run preview -- --host ${qaHost} --port ${qaPort}`,
+        command: 'npm run build && npm start',
+        env: { HOST: qaHost, PORT: qaPort },
         url: baseURL,
         reuseExistingServer: !process.env.CI,
         timeout: 120_000,

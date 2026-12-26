@@ -62,6 +62,7 @@ export interface GameState {
   dealerHand: PhysicalCard[]
   dealerRevealed: boolean
   roundNumber: number
+  roundSettled?: boolean
   maxPlayers: number
   isOnline: boolean
   startingChips: number
@@ -73,6 +74,7 @@ export interface GameState {
 
 export interface AppPlayer extends Omit<Player, 'hand'> {
   hand: Card[]
+  inactive?: boolean
 }
 
 export interface AppGameState {
@@ -88,7 +90,7 @@ export interface AppGameState {
   isOnline: boolean
   startingChips: number
   minBet: number
-  lastUpdate?: number
+  roundNotice?: string
 }
 
 export type GameMode = 'online' | 'local'

@@ -1,6 +1,6 @@
 import { Card } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
-import { AppPlayer } from '@/lib/types'
+import type { AppPlayer } from '@/lib/types'
 import { CurrencyDollar, Crown } from '@phosphor-icons/react'
 import { cn } from '@/lib/utils'
 import { HandValue } from './HandValue'
@@ -57,26 +57,26 @@ export function PlayerCard({ player, isActive, isDealer }: PlayerCardProps) {
       className={cn(
         'p-4 transition-all duration-300',
         isActive && 'ring-2 ring-gold',
-        player.status === 'won' && 'ring-2 ring-gold',
-        player.status === 'lost' && 'opacity-60'
+        player.status === 'won' && 'ring-2 ring-gold'
       )}
       style={isActive ? {
         boxShadow: '0 10px 15px -3px rgba(218, 165, 32, 0.3), 0 4px 6px -4px rgba(218, 165, 32, 0.3), 0 0 20px rgba(218, 165, 32, 0.4)'
       } : undefined}
     >
-      <div className="flex items-center justify-between mb-2">
-        <div className="flex items-center gap-2">
-          {isDealer && <Crown className="text-gold" size={20} weight="fill" />}
-          <h3 className="font-semibold text-lg">{player.name}</h3>
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div className="min-w-0 flex items-center gap-2">
+          {isDealer && <Crown className="text-gold" size={20} weight="fill" aria-hidden />}
+          <h3 className="font-semibold text-lg wrap-anywhere">{player.name}</h3>
         </div>
-        <Badge className={getStatusColor()}>
+        <Badge className={getStatusColor()} role="status">
+          <span className="sr-only">{player.name}: </span>
           {getStatusLabel()}
         </Badge>
       </div>
 
       <div className="space-y-2">
         <div className="flex items-center gap-2 text-sm">
-          <div className="flex items-center justify-center w-8 h-8 rounded-full bg-gold text-gold-foreground font-black text-xs border-2 border-gold-foreground/30 shadow-lg"
+          <div className="flex items-center justify-center size-8 rounded-full bg-gold text-gold-foreground font-black text-xs border-2 border-gold-foreground/30 shadow-lg" aria-hidden
             style={{
               boxShadow: 'inset 0 1px 4px rgba(255, 255, 255, 0.3), inset 0 -1px 4px rgba(0, 0, 0, 0.3), 0 2px 8px rgba(0, 0, 0, 0.4)'
             }}
@@ -89,7 +89,7 @@ export function PlayerCard({ player, isActive, isDealer }: PlayerCardProps) {
 
         {player.currentBet > 0 && (
           <div className="flex items-center gap-2 text-sm">
-            <div className="flex items-center justify-center w-7 h-7 rounded-full bg-primary text-primary-foreground font-black text-xs border-2 border-primary-foreground/30 shadow-lg"
+            <div className="flex items-center justify-center min-w-7 min-h-7 px-1 rounded-full bg-primary text-primary-foreground font-black text-xs border-2 border-primary-foreground/30 shadow-lg"
               style={{
                 boxShadow: 'inset 0 1px 4px rgba(255, 255, 255, 0.3), inset 0 -1px 4px rgba(0, 0, 0, 0.3), 0 2px 8px rgba(0, 0, 0, 0.4)'
               }}
