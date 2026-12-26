@@ -13,7 +13,7 @@ import { createRoom, joinRoom, RoomRequestError, useGameSync } from './hooks/use
 import type { RoomConnection } from './hooks/useGameSync'
 import { readStored, writeStored } from './lib/browserStorage'
 import { createPlayer, generateRoomId } from './lib/gameLogic'
-import { advanceTable, createTable, TableActionError } from './lib/table'
+import { advanceTable, canPlaceMinimumBet, createTable, TableActionError } from './lib/table'
 import type { TableAction } from './lib/table'
 import type { CreateRoomRequest, RoomActionType, RoomSession, RoomSessionResponse } from './lib/roomProtocol'
 import type { AppGameState, BetHistoryEntry } from './lib/types'
@@ -248,7 +248,8 @@ function App() {
     )
   }
 
-  const activePlayer = game.phase === 'waiting-for-players' ? undefined : game.players[game.currentPlayerIndex]
+  const bettingPaused = game.phase === 'waiting-for-players'
+  const activePlayer = bettingPaused ? undefined : game.players[game.currentPlayerIndex]
   const currentPlayer = session ? game.players.find((player) => player.id === room?.playerId) : activePlayer
   const isActivePlayer = !!currentPlayer && currentPlayer.id === activePlayer?.id && !currentPlayer.inactive
   const canPlay = isActivePlayer && currentPlayer?.status === 'playing'
@@ -351,7 +352,12 @@ function App() {
 
           <div className="grid min-w-0 gap-3 sm:grid-cols-2 lg:col-start-1 lg:row-start-1">
             {game.players.map((player) => (
-              <PlayerCard key={player.id} player={player} isActive={player.id === activePlayer?.id} />
+              <PlayerCard
+                key={player.id}
+                player={player}
+                isActive={player.id === activePlayer?.id}
+                waitingForReconnect={bettingPaused && canPlaceMinimumBet(player, game.minBet)}
+              />
             ))}
           </div>
         </div>

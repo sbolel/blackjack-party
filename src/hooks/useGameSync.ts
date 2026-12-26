@@ -54,31 +54,54 @@ async function request<T>(path: string, options: {
 const roomPath = (roomId: string) => `/api/rooms/${encodeURIComponent(roomId)}`
 
 type AdmissionKind = 'create' | 'join'
-type AdmissionAttempt = { fingerprint: string; key: string }
-const pendingAdmissions = new Map<AdmissionKind, AdmissionAttempt>()
+type AdmissionRequest = { fingerprint: string; key: string }
+type AdmissionAttempt = AdmissionRequest & { expiresAt: number }
+const pendingAdmissions = new Map<AdmissionKind, AdmissionAttempt[]>()
+const MAX_PENDING_ADMISSIONS = 16
+// Leave time for the server to receive the first request and enforce its own retry window.
+const ADMISSION_ATTEMPT_TTL = 5 * 60_000
+
+function loadPendingAdmissions(storageKey: string, now: number): AdmissionAttempt[] {
+  const stored = readStored<AdmissionAttempt[] | AdmissionRequest>('sessionStorage', storageKey)
+  if (Array.isArray(stored)) return stored
+  return stored ? [{ ...stored, expiresAt: now + ADMISSION_ATTEMPT_TTL }] : []
+}
 
 async function admit(kind: AdmissionKind, path: string, body: CreateRoomRequest | JoinRoomRequest) {
   const storageKey = `blackjack:pending-room-${kind}:v1`
   const fingerprint = JSON.stringify([path, body])
-  const previous = pendingAdmissions.get(kind) ?? readStored<AdmissionAttempt>('sessionStorage', storageKey)
-  const key = previous?.fingerprint === fingerprint && typeof previous.key === 'string' && /^[a-f0-9]{32}$/.test(previous.key)
-    ? previous.key
-    : Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('')
-  const attempt = { fingerprint, key }
-  pendingAdmissions.set(kind, attempt)
-  writeStored('sessionStorage', storageKey, attempt)
-
-  function clearAttempt() {
-    pendingAdmissions.delete(kind)
-    writeStored('sessionStorage', storageKey, null)
+  const now = Date.now()
+  const pending = (pendingAdmissions.get(kind) ?? loadPendingAdmissions(storageKey, now)).filter(entry =>
+    entry && typeof entry.fingerprint === 'string' && typeof entry.key === 'string' &&
+    /^[a-f0-9]{32}$/.test(entry.key) && Number.isSafeInteger(entry.expiresAt) && entry.expiresAt > now
+  )
+  const previous = pending.find(entry => entry.fingerprint === fingerprint)
+  const attempt: AdmissionAttempt = {
+    fingerprint,
+    key: previous?.key ??
+      Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join(''),
+    // Any submission can be the first one the server accepts.
+    expiresAt: now + ADMISSION_ATTEMPT_TTL,
   }
 
+  function saveAttempts(attempts: AdmissionAttempt[]) {
+    pendingAdmissions.set(kind, attempts)
+    writeStored('sessionStorage', storageKey, attempts.length ? attempts : null)
+  }
+
+  function clearAttempt() {
+    const current = pendingAdmissions.get(kind) ?? []
+    saveAttempts(current.filter(entry => entry !== attempt))
+  }
+
+  saveAttempts([...pending.filter(entry => entry.fingerprint !== fingerprint).slice(1 - MAX_PENDING_ADMISSIONS), attempt])
+
   try {
-    const result = await request<RoomSessionResponse>(path, { body, admissionKey: key })
+    const result = await request<RoomSessionResponse>(path, { body, admissionKey: attempt.key })
     clearAttempt()
     return result
   } catch (error) {
-    if (error instanceof RoomRequestError && error.status === 410) clearAttempt()
+    if (error instanceof RoomRequestError && (error.status === 404 || error.status === 410)) clearAttempt()
     throw error
   }
 }
