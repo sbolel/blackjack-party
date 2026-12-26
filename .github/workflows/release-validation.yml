@@ -44,7 +44,7 @@ jobs:
       - name: Install Playwright browser
         run: npx playwright install --with-deps chromium
 
-      - name: Run local hot-seat QA
+      - name: Run hot-seat and online-room QA
         env:
           PLAYWRIGHT_CHANNEL: chromium
-        run: npm run qa:local -- --reporter=line --workers=1
+        run: npm run qa -- --reporter=line --workers=1
