@@ -9,9 +9,10 @@ interface PlayerCardProps {
   player: AppPlayer
   isActive: boolean
   isDealer?: boolean
+  waitingForReconnect?: boolean
 }
 
-export function PlayerCard({ player, isActive, isDealer }: PlayerCardProps) {
+export function PlayerCard({ player, isActive, isDealer, waitingForReconnect }: PlayerCardProps) {
   const getStatusColor = () => {
     switch (player.status) {
       case 'won':
@@ -68,9 +69,9 @@ export function PlayerCard({ player, isActive, isDealer }: PlayerCardProps) {
           {isDealer && <Crown className="text-gold" size={20} weight="fill" aria-hidden />}
           <h3 className="font-semibold text-lg wrap-anywhere">{player.name}</h3>
         </div>
-        <Badge className={getStatusColor()} role="status">
+        <Badge className={waitingForReconnect ? 'bg-muted text-muted-foreground' : getStatusColor()} role="status">
           <span className="sr-only">{player.name}: </span>
-          {getStatusLabel()}
+          {waitingForReconnect ? 'Waiting to reconnect' : getStatusLabel()}
         </Badge>
       </div>
 
